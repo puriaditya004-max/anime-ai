@@ -1,0 +1,16 @@
+fastapi
+uvicorn[standard]
+pydantic-settings
+sqlalchemy>=2.0
+psycopg[binary]
+pgvector
+alembic
+celery
+redis
+python-multipart
+pypdf
+python-docx
+ebooklib
+google-genai
+pytest
+httpx

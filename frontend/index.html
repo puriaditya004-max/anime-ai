@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Anime AI Studio</title>
+<style>
+:root{color-scheme:dark;--bg:#10131a;--panel:#191e29;--line:#2d3443;--text:#eef2f8;--muted:#aab4c4;--accent:#7c9cff;--good:#6ee7b7;--bad:#fda4af}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,Segoe UI,sans-serif}
+main{max-width:1050px;margin:36px auto;padding:0 20px}.head{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:22px}
+h1{font-size:26px;margin:0}h2{font-size:18px;margin:0 0 12px}.sub,.hint{color:var(--muted);font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 5px}
+input,textarea{width:100%;background:#10141d;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit}
+textarea{min-height:210px;resize:vertical}button{border:0;border-radius:8px;padding:10px 13px;background:var(--accent);color:#081021;font-weight:650;cursor:pointer;margin:7px 6px 0 0}
+button.secondary{background:#343c4c;color:var(--text)}button:disabled{opacity:.5;cursor:wait}
+.row{display:flex;gap:8px;align-items:end}.row>*{flex:1}
+.actions{display:flex;flex-wrap:wrap;margin-top:12px}pre{white-space:pre-wrap;overflow:auto;max-height:430px;background:#0b0e14;border:1px solid var(--line);padding:12px;border-radius:8px;font-size:12px}
+#status{padding:7px 10px;border-radius:8px;background:#202635;color:var(--muted);min-width:180px;text-align:right}
+@media(max-width:760px){.grid{grid-template-columns:1fr}.head{align-items:flex-start;flex-direction:column}#status{text-align:left}}
+</style>
+</head>
+<body>
+<main>
+  <div class="head"><div><h1>Anime AI Studio</h1><div class="sub">Story intake, planning, memory and production specs</div></div><div id="status">Ready</div></div>
+  <div class="grid">
+    <section class="panel">
+      <h2>Project and story input</h2>
+      <div class="row"><div><label for="projectId">Project ID</label><input id="projectId" value="default"></div><div><label for="projectName">New project name</label><input id="projectName" placeholder="My story"></div></div>
+      <button id="createProject" class="secondary">Create project</button>
+      <label for="title">Story title</label><input id="title" placeholder="Optional title">
+      <label for="storyText">Story text</label><textarea id="storyText" placeholder="Paste story text here, or choose a TXT/PDF/DOCX/EPUB file below."></textarea>
+      <label for="storyFile">Story file (optional)</label><input id="storyFile" type="file" accept=".txt,.md,.pdf,.docx,.epub">
+      <div class="actions"><button id="parseStory">Parse and save Story Bible</button></div>
+      <div class="hint">Story parsing and AI planning need GEMINI_API_KEY in .env.</div>
+    </section>
+    <section class="panel">
+      <h2>Character and episode planning</h2>
+      <label for="characterName">Character name</label><input id="characterName" placeholder="Name from Story Bible">
+      <div class="actions">
+        <button data-action="character">Build reference pack</button>
+        <button data-action="episode">AI episode plan</button>
+        <button data-action="storyboard">AI storyboard plan</button>
+        <button data-action="continuity" class="secondary">Check continuity</button>
+      </div>
+      <div class="hint">Keep the returned Bible ID for later calls. Generated plans are saved to project memory.</div>
+    </section>
+    <section class="panel">
+      <h2>Production plans</h2>
+      <div class="actions">
+        <button data-action="image">Image prompts</button>
+        <button data-action="motion">Motion plan</button>
+        <button data-action="audio">Audio cues</button>
+        <button data-action="timeline">Edit timeline</button>
+      </div>
+      <label for="storyboardId">Storyboard asset ID</label><input id="storyboardId" placeholder="Filled after storyboard plan">
+      <label for="audioId">Audio asset ID (optional for timeline)</label><input id="audioId" placeholder="Filled after audio plan">
+      <div class="hint">These endpoints create plans and manifests; they do not render image, video or audio files.</div>
+    </section>
+    <section class="panel">
+      <h2>Response</h2>
+      <pre id="output">Create a project or parse a story to begin.</pre>
+    </section>
+  </div>
+</main>
+<script>
+const api="/api/v1";
+let bibleId=null;
+const statusNode=document.getElementById("status");
+const output=document.getElementById("output");
+const setStatus=(text,bad=false)=>{statusNode.textContent=text;statusNode.style.color=bad?"var(--bad)":"var(--good)"};
+const show=data=>{output.textContent=JSON.stringify(data,null,2)};
+async function call(path,options={}){
+  setStatus("Working...");
+  try{
+    const response=await fetch(api+path,options);
+    const data=await response.json().catch(()=>({detail:response.statusText}));
+    if(!response.ok)throw new Error(data.detail||response.statusText);
+    show(data);setStatus("Done");return data;
+  }catch(error){show({error:String(error)});setStatus("Failed",true);throw error}
+}
+document.getElementById("createProject").onclick=async()=>{
+  const data=await call("/story/projects",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:document.getElementById("projectName").value})});
+  document.getElementById("projectId").value=data.project_id;
+};
+document.getElementById("parseStory").onclick=async()=>{
+  const file=document.getElementById("storyFile").files[0];
+  let data;
+  if(file){
+    const form=new FormData();form.append("file",file);form.append("project_id",document.getElementById("projectId").value);
+    data=await call("/story/parse",{method:"POST",body:form});
+  }else{
+    data=await call("/story/parse-text",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:document.getElementById("storyText").value,title:document.getElementById("title").value||null,project_id:document.getElementById("projectId").value})});
+  }
+  bibleId=data.bible_id;
+  output.textContent=JSON.stringify(data,null,2);
+};
+document.querySelectorAll("[data-action]").forEach(button=>button.onclick=async()=>{
+  const action=button.dataset.action;
+  if(!bibleId&&action!=="timeline"&&action!=="image"&&action!=="motion"&&action!=="audio"){setStatus("Parse a story first",true);return}
+  if(action==="character"){
+    await call("/characters/reference-pack",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({bible_id:bibleId,character_name:document.getElementById("characterName").value})});
+  }else if(action==="episode"){
+    await call("/episodes/plan-ai/"+encodeURIComponent(bibleId),{method:"POST"});
+  }else if(action==="storyboard"){
+    const data=await call("/storyboards/plan-ai/"+encodeURIComponent(bibleId),{method:"POST"});
+    document.getElementById("storyboardId").value=data.asset_id;
+  }else if(action==="continuity"){
+    await call("/critic/continuity/"+encodeURIComponent(bibleId));
+  }else{
+    const storyboardId=document.getElementById("storyboardId").value;
+    if(!storyboardId){setStatus("Create a storyboard first",true);return}
+    if(action==="timeline"){
+      const audioId=document.getElementById("audioId").value;
+      await call("/production/timeline/"+encodeURIComponent(storyboardId)+(audioId?"?audio_asset_id="+encodeURIComponent(audioId):""),{method:"POST"});
+    }else{
+      const data=await call("/production/"+action+"-plan/"+encodeURIComponent(storyboardId),{method:"POST"});
+      if(action==="audio")document.getElementById("audioId").value=data.asset_id;
+    }
+  }
+});
+</script>
+</body>
+</html>
