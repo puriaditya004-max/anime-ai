@@ -50,8 +50,8 @@ def test_45_second_scene_is_split_to_supported_video_durations():
         )],
     )
     storyboard = build_storyboard(plan)
-    assert len(storyboard.shots) == 3
-    assert all(0 < item.duration_seconds <= 15 for item in storyboard.shots)
+    assert len(storyboard.shots) == 5
+    assert all(3 <= item.duration_seconds <= 10 for item in storyboard.shots)
     timeline = build_timeline(storyboard)
     assert sum(item.duration_seconds for item in timeline.video_clips) == pytest.approx(45)
     assert timeline.total_duration_seconds == pytest.approx(45)
@@ -64,7 +64,7 @@ def test_45_second_scene_is_split_to_supported_video_durations():
             )])
 
     ai_storyboard = build_storyboard_with_ai(plan, llm=StaticStoryboardLLM())
-    assert len(ai_storyboard.shots) == 3
+    assert len(ai_storyboard.shots) == 5
     assert sum(item.duration_seconds for item in ai_storyboard.shots) == pytest.approx(45)
 
 def test_dialogue_speakers_are_used_by_subtitles_audio_plan_lipsync_and_voice(monkeypatch):

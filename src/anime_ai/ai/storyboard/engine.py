@@ -38,25 +38,45 @@ def dialogue_speaker(shot: StoryboardShot, index: int) -> str:
     return ""
 
 
-def _split_long_shots(shots: list[StoryboardShot], max_duration: float = 15.0) -> list[StoryboardShot]:
+_DEFAULT_CAMERAS = (
+    "wide establishing shot",
+    "medium shot",
+    "close-up",
+    "over-the-shoulder shot",
+    "tracking shot",
+)
+
+
+def _default_lighting(emotion: str) -> str:
+    mood = emotion.casefold()
+    if any(word in mood for word in ("joy", "happy", "hope", "warm")):
+        return "warm soft cinematic lighting"
+    if any(word in mood for word in ("tense", "fear", "sad", "anger", "danger")):
+        return "cool directional cinematic lighting"
+    return "natural cinematic lighting"
+
+
+def _split_long_shots(shots: list[StoryboardShot], max_duration: float = 10.0) -> list[StoryboardShot]:
     if max_duration <= 0:
         raise ValueError("Maximum shot duration must be positive.")
     expanded = []
-    for shot in shots:
-        duration = shot.duration_seconds
-        if duration is None or duration <= max_duration:
-            expanded.append(shot)
-            continue
-        count = math.ceil(duration / max_duration)
+    for shot_index, shot in enumerate(shots):
+        duration = shot.duration_seconds if shot.duration_seconds is not None else 5.0
+        if not math.isfinite(duration) or duration <= 0:
+            raise LLMError(f"Shot {shot.shot_id} must have a positive finite duration.")
+        segment_count = max(1, math.ceil(duration / max_duration))
+        base_duration = duration / segment_count
         elapsed = 0.0
-        for index in range(count):
-            segment_duration = min(max_duration, duration - elapsed)
+        for index in range(segment_count):
+            segment_duration = duration - elapsed if index == segment_count - 1 else base_duration
             segment_action = shot.action
             if index:
-                segment_action = f"{shot.action} Continue the same action and continuity as the previous segment."
+                segment_action = f"{shot.action} Continue the same action and continuity as the previous shot."
             expanded.append(shot.model_copy(update={
                 "shot_id": shot.shot_id if index == 0 else f"{shot.shot_id}-P{index + 1:02d}",
                 "action": segment_action,
+                "camera": shot.camera or _DEFAULT_CAMERAS[(shot_index + index) % len(_DEFAULT_CAMERAS)],
+                "lighting": shot.lighting or _default_lighting(shot.emotion),
                 "duration_seconds": segment_duration,
                 "dialogue": shot.dialogue if index == 0 else [],
                 "dialogue_speakers": shot.dialogue_speakers if index == 0 else [],
@@ -66,7 +86,6 @@ def _split_long_shots(shots: list[StoryboardShot], max_duration: float = 15.0) -
     if len(ids) != len(set(ids)):
         raise LLMError("Long-shot splitting produced duplicate shot IDs.")
     return expanded
-
 
 def build_storyboard(episode_plan: EpisodePlan) -> StoryboardPlan:
     shots = []
@@ -90,9 +109,12 @@ def build_storyboard(episode_plan: EpisodePlan) -> StoryboardPlan:
 def build_storyboard_with_ai(episode_plan: EpisodePlan, *, llm: LLMAdapter | None = None) -> StoryboardPlan:
     prompt = (
         "Create a storyboard shot list for the supplied episode and scene plan. "
-        "Every scene needs at least one shot. Use only supplied characters, locations, events, "
-        "dialogue, and emotions. Never invent dialogue or sound. Assign camera, lighting, duration, "
-        "and sound cues where they follow from the scene. Give each shot a unique shot_id.\n\n"
+        "Every scene needs at least one shot. When a scene is longer than 10 seconds, "
+        "split it into shots between 3 and 10 seconds whose durations sum to the scene duration. "
+        "Use only supplied characters, locations, events, dialogue, and emotions. Never invent dialogue. "
+        "Copy each supplied dialogue line exactly once and keep its speaker aligned. "
+        "Assign camera and lighting to every shot. Add sound cues only when supported by the scene; "
+        "use an empty list when no cue is supported. Give every shot a unique shot_id.\n\n"
         + json.dumps(episode_plan.model_dump(), ensure_ascii=False)
     )
     result = (llm or get_llm()).generate_structured(
@@ -110,19 +132,51 @@ def build_storyboard_with_ai(episode_plan: EpisodePlan, *, llm: LLMAdapter | Non
         raise LLMError("Storyboard scene references do not match the episode plan.")
     if len(ids) != len(set(ids)):
         raise LLMError("Storyboard contains duplicate shot IDs.")
-    scenes = {
-        (episode.episode_number, scene.scene_number): scene
-        for episode in episode_plan.episodes for scene in episode.scenes
-    }
+
+    by_scene = {}
     for shot in result.shots:
-        scene = scenes[(shot.episode_number, shot.scene_number)]
-        if not shot.dialogue:
-            shot.dialogue = scene.dialogue
-            shot.dialogue_speakers = scene.dialogue_speakers
-        if not shot.characters:
-            shot.characters = scene.characters
-        if not shot.location:
-            shot.location = scene.location
-        if not shot.action:
-            shot.action = scene.summary
-    return result.model_copy(update={"shots": _split_long_shots(result.shots)})
+        by_scene.setdefault((shot.episode_number, shot.scene_number), []).append(shot)
+
+    normalized = []
+    for episode in episode_plan.episodes:
+        for scene in episode.scenes:
+            key = (episode.episode_number, scene.scene_number)
+            scene_shots = by_scene.get(key, [])
+            if not scene_shots:
+                raise LLMError("Storyboard omitted a scene from the episode plan.")
+            target_duration = float(scene.duration_seconds)
+            if not math.isfinite(target_duration) or target_duration <= 0:
+                raise LLMError("Scene duration must be a positive finite number.")
+            weights = [
+                shot.duration_seconds
+                if shot.duration_seconds is not None
+                and math.isfinite(shot.duration_seconds)
+                and shot.duration_seconds > 0
+                else 1.0
+                for shot in scene_shots
+            ]
+            total_weight = sum(weights)
+            dialogue_by_shot = [[] for _ in scene_shots]
+            speakers_by_shot = [[] for _ in scene_shots]
+            for line_index, line in enumerate(scene.dialogue):
+                shot_index = min(
+                    len(scene_shots) - 1,
+                    (line_index * len(scene_shots)) // max(1, len(scene.dialogue)),
+                )
+                dialogue_by_shot[shot_index].append(line)
+                speaker = scene.dialogue_speakers[line_index] if line_index < len(scene.dialogue_speakers) else ""
+                speakers_by_shot[shot_index].append(speaker)
+
+            for index, shot in enumerate(scene_shots):
+                normalized.append(shot.model_copy(update={
+                    "characters": scene.characters,
+                    "location": scene.location,
+                    "action": shot.action.strip() or scene.summary,
+                    "emotion": shot.emotion or scene.emotion,
+                    "duration_seconds": target_duration * weights[index] / total_weight,
+                    "dialogue": dialogue_by_shot[index],
+                    "dialogue_speakers": speakers_by_shot[index],
+                }))
+
+    shots = _split_long_shots(normalized, max_duration=10.0)
+    return StoryboardPlan(story_title=episode_plan.story_title, shots=shots)

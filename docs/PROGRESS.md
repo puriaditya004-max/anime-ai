@@ -35,6 +35,20 @@ Actual result:
 
 The warnings remain dependency/FastAPI deprecations. One earlier targeted run accidentally reached the configured music provider because the speaker test retained its default emotion; the provider returned HTTP 429 and produced no audio. The test now disables that path, and the final focused and full-suite runs passed without provider requests. No approved live test was run.
 
+## Milestone 2 result
+
+M2 completed: the full director package now calls the AI episode and storyboard planners, logs rule-based fallback when either fails, and normalizes each scene to 3-10 second shots whose durations preserve the scene total. Camera/lighting fields are always populated; dialogue is restored exactly from the planned scene and assigned once.
+
+Full-suite invocation: pytest.main(["-q", "-p", "no:cacheprovider", "-c", str(repo / "pytest.ini"), str(repo / "tests")])
+
+Actual result:
+~~~text
+........................................................                 [100%]
+56 passed, 3 warnings in 2.47s
+~~~
+
+Fake-LLM tests cover both planner calls, both fallback logs, and duration/dialogue normalization. No provider request was made. Gemini 3.8 Flash structured-output support and the Python SDK Pydantic response_schema configuration were checked against current official docs: https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash and https://googleapis.github.io/python-genai/.
+
 ## Section-by-section status
 
 | # | Blueprint section | Status | Evidence (file and existing test coverage) |
@@ -47,9 +61,9 @@ The warnings remain dependency/FastAPI deprecations. One earlier targeted run ac
 | 6 | World Memory | PARTIAL | src/anime_ai/ai/world/{schema,engine}.py, src/anime_ai/api/v1/world.py; world data is derived from a Story Bible, not yet used in generation/continuity; no test. |
 | 7 | Character Engine | PARTIAL | src/anime_ai/ai/character/engine.py, src/anime_ai/ai/image/engine.py; name-based profiles/reference packs, no stable character ID; no test. |
 | 8 | Character Consistency Engine | PARTIAL | src/anime_ai/ai/image/engine.py, src/anime_ai/ai/critic/media.py, src/anime_ai/workers/tasks.py; failed images are marked needs_review and blocked from video/render until approval; tests/test_milestone1_bugs.py covers retries and render gating. Reference selection and the rest of the blueprint remain. |
-| 9 | Anime Director AI | PARTIAL | src/anime_ai/ai/director/engine.py, src/anime_ai/api/v1/director.py; the active package path is rule-based; no test. |
-| 10 | Episode Engine | PARTIAL | src/anime_ai/ai/episode/planner.py; AI planner exists but full pipeline does not call it; no test. |
-| 11 | Storyboard Engine | PARTIAL | src/anime_ai/ai/storyboard/engine.py; rule-based and AI paths split shots longer than 15s while preserving planned duration; tests/test_milestone1_bugs.py covers both. M2 shot planning details remain. |
+| 9 | Anime Director AI | PARTIAL | src/anime_ai/ai/director/engine.py now uses both AI planners and logs rule-based fallback; tests/test_milestone2_director.py covers the AI path and both fallback cases. Wider directing behavior remains. |
+| 10 | Episode Engine | PARTIAL | src/anime_ai/ai/episode/planner.py validates positive finite scene duration and the full package now calls plan_episodes_with_ai; tests/test_milestone2_director.py uses a fake planner. Further episode planning features remain. |
+| 11 | Storyboard Engine | PARTIAL | src/anime_ai/ai/storyboard/engine.py reconciles dialogue to source scenes and balances durations into 3-10s shots; tests/test_milestone2_director.py covers AI and rule paths. Advanced shot-level director detail remains. |
 | 12 | Visual Generation Engine | PARTIAL | src/anime_ai/ai/image/engine.py; shot and character reference generation exist, but no distinct background/prop/pose/expression engines or shared style setting; no test. |
 | 13 | Motion Engine | PARTIAL | src/anime_ai/ai/motion/engine.py; sound cues are joined safely; tests/test_milestone1_bugs.py::test_motion_prompt_accepts_multiple_sound_cues. The wider motion planner remains. |
 | 14 | Video Engine | PARTIAL | src/anime_ai/ai/router/media.py and src/anime_ai/ai/storyboard/engine.py; storyboard segments now fit the 15s provider cap and preserve scene duration; tests/test_milestone1_bugs.py covers 45s plans. No live video generation was run. |
@@ -79,7 +93,7 @@ The warnings remain dependency/FastAPI deprecations. One earlier targeted run ac
 4. **RESOLVED: scenery critique requirements.** Character and location checks are included only when those facts exist; tests/test_milestone1_bugs.py::test_critic_allows_scenery_without_character_or_location passes.
 5. **RESOLVED: failed image review gate.** The third failed image is marked needs_review; video generation and final rendering reject it until approval, and POST /api/v1/media/{asset_id}/approve persists approval; tests/test_milestone1_bugs.py covers retry metadata, render blocking, API approval and store persistence.
 6. **RESOLVED: duplicate warning case.** check_bible() now emits a lowercase duplicate warning; tests/test_story.py::test_check_bible_flags_unknown_names_and_duplicates passes.
-7. **Full pipeline bypasses AI planners.** create_director_package() calls deterministic plan_episodes() and build_storyboard(); it does not call the AI variants or log fallback. Evidence: src/anime_ai/ai/director/engine.py, src/anime_ai/workers/tasks.py. No director test.
+7. **RESOLVED in M2: full pipeline planner path.** create_director_package() calls the AI episode and storyboard planners; each rule-based fallback emits a warning. Tests/test_milestone2_director.py covers the success path and both fallbacks.
 8. **Reference images are not selected by shot pose/emotion.** The worker stores only the first character reference found, despite generating multiple views. Evidence: src/anime_ai/workers/tasks.py. No test.
 9. **World context is not fed into shot prompts or continuity.** World Bible is derivable/savable, but image prompting and continuity checks operate without it. Evidence: src/anime_ai/ai/world/engine.py, src/anime_ai/ai/image/engine.py, src/anime_ai/ai/critic/continuity.py. No test.
 10. **Audio timeline fidelity is incomplete.** AudioClip.gain is not applied, generated music duration is only prompt text (Lyria 4's documented range is about 45s-5m), and no dialogue ducking exists. Evidence: src/anime_ai/ai/audio/engine.py, src/anime_ai/ai/production/plans.py, src/anime_ai/rendering/ffmpeg.py. No audio/render tests.
@@ -103,6 +117,11 @@ Model IDs currently present in src/anime_ai/core/config.py were checked against 
 
 These are documentation checks only. No real provider call was made, so runtime account access, quotas, and live responses remain unverified.
 
-## Milestone 1 exit
+## Milestone 1 checkpoint
 
-M1 is complete and locally committed. Per the requested workflow, stop here and wait for the user to say continue before starting Milestone 2.
+M1 was locally committed as 68d567a. The user later directed work through M6, so implementation continues sequentially from M2.
+
+
+## Milestone 2 exit
+
+M2 is tested and committed locally. Continue with M3 under the user's request to complete through M6.

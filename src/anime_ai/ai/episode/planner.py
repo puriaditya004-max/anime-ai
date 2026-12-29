@@ -1,4 +1,5 @@
 import json
+import math
 from collections import Counter
 
 from pydantic import BaseModel, Field
@@ -77,7 +78,8 @@ def plan_episodes_with_ai(
         "Create a season, episode, and scene plan from this story data. "
         f"Use at most {events_per_episode} scenes per episode. Include every event exactly once, "
         "preserve event_order and causality, and do not invent characters, locations, or dialogue. "
-        "Copy supplied dialogue and speakers verbatim when available. Keep events in chronological order.\n\n"
+        "Copy supplied dialogue and speakers verbatim when available. Keep events in chronological order. "
+        "Give each scene a positive duration_seconds value.\n\n"
         + json.dumps(story_data, ensure_ascii=False)
     )
     plan = (llm or get_llm()).generate_structured(
@@ -97,6 +99,8 @@ def plan_episodes_with_ai(
     for episode in plan.episodes:
         for scene in episode.scenes:
             event = by_order[scene.event_order]
+            if not math.isfinite(scene.duration_seconds) or scene.duration_seconds <= 0:
+                raise LLMError("Episode plan scenes need positive finite durations.")
             if not scene.dialogue and event.dialogue:
                 scene.dialogue = [line.text for line in event.dialogue]
                 scene.dialogue_speakers = [line.speaker for line in event.dialogue]
