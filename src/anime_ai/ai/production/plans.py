@@ -1,7 +1,7 @@
 from pydantic import BaseModel, Field
 
 from anime_ai.ai.audio.planner import AudioPlan
-from anime_ai.ai.storyboard.engine import StoryboardPlan
+from anime_ai.ai.storyboard.engine import StoryboardPlan, dialogue_speaker
 
 
 class ImagePrompt(BaseModel):
@@ -126,7 +126,7 @@ def build_timeline(
                 start = cursor + index * per_line
                 subtitles.append(SubtitleCue(
                     start_seconds=start, end_seconds=min(cursor + duration, start + per_line),
-                    text=line, speaker=shot.characters[min(index, len(shot.characters)-1)] if shot.characters else "",
+                    text=line, speaker=dialogue_speaker(shot, index),
                 ))
         cursor += duration
     if audio_plan:

@@ -10,7 +10,7 @@ from anime_ai.ai.memory.assets import read_media_asset, record_generation, save_
 from anime_ai.ai.motion.engine import generate_motion_clip
 from anime_ai.ai.production.plans import build_audio_plan, build_timeline
 from anime_ai.ai.story import StoryBible
-from anime_ai.ai.storyboard.engine import StoryboardPlan, build_storyboard, build_storyboard_with_ai
+from anime_ai.ai.storyboard.engine import StoryboardPlan, build_storyboard, build_storyboard_with_ai, dialogue_speaker
 from anime_ai.ai.critic.media import critique_shot
 from anime_ai.core.config import settings
 from anime_ai.rendering.ffmpeg import render_timeline
@@ -39,6 +39,8 @@ def _load_image_reference(bible_id: str, shot_id: str):
     for item in assets:
         asset = memory_store.get_generated_asset(item["asset_id"])
         if asset and asset["content"].get("shot_id") == shot_id:
+            if asset["content"].get("needs_review"):
+                raise RuntimeError(f"Shot {shot_id} needs review before video generation.")
             _row, data = read_media_asset(item["asset_id"])
             return data, asset["content"].get("mime_type", "image/png")
     return None
@@ -102,7 +104,9 @@ def _generate_images(bible_id: str, storyboard: StoryboardPlan):
                 asset = save_media_asset(
                     bible_id, "shot_image", media.data, media.mime_type,
                     {"shot_id": shot.shot_id, "prompt": prompt, "provider": media.provider,
-                     "model": media.model, "critic": report.model_dump()},
+                     "model": media.model, "critic": report.model_dump(),
+                     "needs_review": not report.passed,
+                     "review_status": "needs_review" if not report.passed else "passed"},
                 )
                 record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": prompt})
                 saved_ids.append(asset["asset_id"])
@@ -138,7 +142,7 @@ def _generate_audio(bible_id: str, storyboard: StoryboardPlan):
     saved_ids = []
     for shot in storyboard.shots:
         for index, line in enumerate(shot.dialogue):
-            character = shot.characters[min(index, len(shot.characters)-1)] if shot.characters else ""
+            character = dialogue_speaker(shot, index)
             voice = voice_by_name.get(character.casefold(), "Kore")
             media, prompt = synthesize_dialogue(shot.model_copy(update={"dialogue": [line]}), voice)
             asset = save_media_asset(
@@ -177,17 +181,24 @@ def _render_asset(bible_id: str, timeline_asset_id: str):
     all_assets = memory_store.list_generated_assets(timeline_asset["project_id"], bible_id=bible_id)
     by_shot = {}
     audio_by_shot = {}
+    images_by_shot = {}
     for row in all_assets:
-        if row["asset_type"] not in {"shot_video", "dialogue_audio", "music_audio", "sfx_audio"}:
+        if row["asset_type"] not in {"shot_image", "shot_video", "dialogue_audio", "music_audio", "sfx_audio"}:
             continue
         asset = memory_store.get_generated_asset(row["asset_id"])
         if not asset:
             continue
         shot_id = asset["content"].get("shot_id")
-        if row["asset_type"] == "shot_video":
+        if row["asset_type"] == "shot_image" and shot_id:
+            images_by_shot.setdefault(shot_id, asset)
+        elif row["asset_type"] == "shot_video":
             by_shot.setdefault(shot_id, asset)
         elif shot_id:
             audio_by_shot.setdefault(shot_id, []).append(asset)
+    for clip in timeline.video_clips:
+        image = images_by_shot.get(clip.shot_id)
+        if image and image["content"].get("needs_review"):
+            raise RuntimeError(f"Shot {clip.shot_id} needs review before final rendering.")
     for clip in timeline.video_clips:
         item = by_shot.get(clip.shot_id)
         if item:

@@ -43,9 +43,11 @@ def critique_shot(
     required = {
         "shot_identity": bool(shot.shot_id.strip()),
         "action": bool(shot.action.strip()),
-        "character_reference": bool(shot.characters),
-        "location": bool(shot.location.strip()),
     }
+    if shot.characters:
+        required["character_reference"] = True
+    if shot.location.strip():
+        required["location"] = True
     missing = [name for name, ok in required.items() if not ok]
     checks = {name: 1.0 if ok else 0.0 for name, ok in required.items()}
     issues = [f"Missing required shot field: {name}" for name in missing]
@@ -64,14 +66,17 @@ def critique_shot(
             if parsed is None:
                 raise ValueError("Vision output was not valid JSON.")
             score_fields = {
-                "character_identity": "character_identity",
-                "clothing": "clothing",
                 "pose_action": "pose_action",
                 "background": "background",
                 "lighting": "lighting",
                 "camera": "camera",
                 "continuity": "continuity",
             }
+            if shot.characters:
+                score_fields.update({
+                    "character_identity": "character_identity",
+                    "clothing": "clothing",
+                })
             for output_key, input_key in score_fields.items():
                 value = parsed.get(input_key)
                 checks[output_key] = max(0.0, min(1.0, float(value))) if isinstance(value, (int, float)) else 0.0

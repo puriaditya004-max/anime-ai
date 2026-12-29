@@ -258,6 +258,17 @@ def get_generated_asset(asset_id: str) -> dict | None:
     }
 
 
+def update_generated_asset_content(asset_id: str, content: dict) -> dict | None:
+    with _connect() as db:
+        result = db.execute(
+            "UPDATE generated_assets SET content_json = ? WHERE asset_id = ?",
+            (json.dumps(content, ensure_ascii=False), asset_id),
+        )
+        if result.rowcount == 0:
+            return None
+    return get_generated_asset(asset_id)
+
+
 def list_generated_assets(
     project_id: str, *, bible_id: str | None = None, asset_type: str | None = None
 ) -> list[dict]:

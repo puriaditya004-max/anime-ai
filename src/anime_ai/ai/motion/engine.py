@@ -5,9 +5,10 @@ from anime_ai.ai.storyboard.engine import StoryboardShot
 def motion_prompt(shot: StoryboardShot) -> str:
     duration = max(3, min(15, round(shot.duration_seconds or 5)))
     environment = []
-    if "rain" in (shot.action + " " + shot.sound).casefold():
+    context = " ".join([shot.action, *shot.sound]).casefold()
+    if "rain" in context:
         environment.append("rain moves naturally through the frame")
-    if "wind" in (shot.action + " " + shot.sound).casefold():
+    if "wind" in context:
         environment.append("hair, fabric, and foliage respond subtly to wind")
     if not environment:
         environment.append("background motion remains subtle and does not alter story facts")

@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 
-from anime_ai.ai.storyboard.engine import StoryboardPlan
+from anime_ai.ai.storyboard.engine import StoryboardPlan, dialogue_speaker
 
 
 class AudioCue(BaseModel):
@@ -36,7 +36,7 @@ def build_audio_plan(storyboard: StoryboardPlan) -> AudioPlan:
                 shot_id=shot.shot_id, category="voice",
                 description="Speak the supplied dialogue verbatim.",
                 emotion=shot.emotion, dialogue=[line],
-                character=shot.characters[min(index, len(shot.characters)-1)] if shot.characters else "speaker",
+                character=dialogue_speaker(shot, index) or "speaker",
                 start_seconds=cursor, duration_seconds=duration,
             ))
         for sound in shot.sound:

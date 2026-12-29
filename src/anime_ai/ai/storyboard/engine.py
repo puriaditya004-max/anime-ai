@@ -1,4 +1,5 @@
 import json
+import math
 
 from pydantic import BaseModel, Field
 
@@ -27,6 +28,46 @@ class StoryboardPlan(BaseModel):
     shots: list[StoryboardShot] = Field(default_factory=list)
 
 
+def dialogue_speaker(shot: StoryboardShot, index: int) -> str:
+    if 0 <= index < len(shot.dialogue_speakers):
+        speaker = shot.dialogue_speakers[index].strip()
+        if speaker:
+            return speaker
+    if shot.characters:
+        return shot.characters[min(index, len(shot.characters) - 1)]
+    return ""
+
+
+def _split_long_shots(shots: list[StoryboardShot], max_duration: float = 15.0) -> list[StoryboardShot]:
+    if max_duration <= 0:
+        raise ValueError("Maximum shot duration must be positive.")
+    expanded = []
+    for shot in shots:
+        duration = shot.duration_seconds
+        if duration is None or duration <= max_duration:
+            expanded.append(shot)
+            continue
+        count = math.ceil(duration / max_duration)
+        elapsed = 0.0
+        for index in range(count):
+            segment_duration = min(max_duration, duration - elapsed)
+            segment_action = shot.action
+            if index:
+                segment_action = f"{shot.action} Continue the same action and continuity as the previous segment."
+            expanded.append(shot.model_copy(update={
+                "shot_id": shot.shot_id if index == 0 else f"{shot.shot_id}-P{index + 1:02d}",
+                "action": segment_action,
+                "duration_seconds": segment_duration,
+                "dialogue": shot.dialogue if index == 0 else [],
+                "dialogue_speakers": shot.dialogue_speakers if index == 0 else [],
+            }))
+            elapsed += segment_duration
+    ids = [shot.shot_id for shot in expanded]
+    if len(ids) != len(set(ids)):
+        raise LLMError("Long-shot splitting produced duplicate shot IDs.")
+    return expanded
+
+
 def build_storyboard(episode_plan: EpisodePlan) -> StoryboardPlan:
     shots = []
     for episode in episode_plan.episodes:
@@ -43,7 +84,7 @@ def build_storyboard(episode_plan: EpisodePlan) -> StoryboardPlan:
                 dialogue=scene.dialogue,
                 dialogue_speakers=scene.dialogue_speakers,
             ))
-    return StoryboardPlan(story_title=episode_plan.story_title, shots=shots)
+    return StoryboardPlan(story_title=episode_plan.story_title, shots=_split_long_shots(shots))
 
 
 def build_storyboard_with_ai(episode_plan: EpisodePlan, *, llm: LLMAdapter | None = None) -> StoryboardPlan:
@@ -84,4 +125,4 @@ def build_storyboard_with_ai(episode_plan: EpisodePlan, *, llm: LLMAdapter | Non
             shot.location = scene.location
         if not shot.action:
             shot.action = scene.summary
-    return result
+    return result.model_copy(update={"shots": _split_long_shots(result.shots)})

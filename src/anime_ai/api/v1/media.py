@@ -29,6 +29,31 @@ def create_signed_url(asset_id: str, authorization: str | None = Header(default=
     return {"asset_id": asset_id, "expires_at": expires, "url": f"/api/v1/media/{asset_id}?expires_at={expires}&signature={signature}"}
 
 
+@router.post("/{asset_id}/approve")
+def approve_media_asset(asset_id: str, authorization: str | None = Header(default=None)):
+    if settings.auth_required and not authorization:
+        raise HTTPException(status_code=401, detail="Bearer access token required.")
+    user_id = "local"
+    if authorization:
+        scheme, _, token = authorization.partition(" ")
+        if scheme.casefold() != "bearer" or not token:
+            raise HTTPException(status_code=401, detail="Use a Bearer access token.")
+        user_id = verify_access_token(token)
+    asset = assert_asset_access(asset_id, user_id)
+    if asset["asset_type"] != "shot_image":
+        raise HTTPException(status_code=400, detail="Only shot images can be approved.")
+    content = dict(asset["content"])
+    content.update({
+        "needs_review": False,
+        "review_status": "approved",
+        "approved_at": datetime.now(timezone.utc).isoformat(),
+    })
+    updated = store.update_generated_asset_content(asset_id, content)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Media asset not found.")
+    return {"asset_id": asset_id, "asset_type": "shot_image", "review_status": "approved"}
+
+
 @router.get("/{asset_id}")
 def download_media(
     asset_id: str,

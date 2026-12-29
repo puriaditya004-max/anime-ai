@@ -167,7 +167,7 @@ def check_bible(bible: StoryBible) -> list[str]:
         if not key:
             warnings.append("A character has an empty name.")
         if key in seen:
-            warnings.append(f"Duplicate character: '{character.name}'")
+            warnings.append(f"duplicate character: '{character.name}'")
         seen.add(key)
         known.add(key)
         known.update(alias.strip().casefold() for alias in character.aliases)

@@ -21,6 +21,20 @@ FAILED tests/test_story.py::test_check_bible_flags_unknown_names_and_duplicates
 
 The 3 warnings are dependency/application deprecations (opentelemetry._logs and FastAPI on_event).
 
+## Milestone 1 result
+
+M1 completed: the six listed defects now have regression coverage and fixes. All 51 tests pass.
+
+Full-suite invocation: pytest.main(["-q", "-p", "no:cacheprovider", "-c", str(repo / "pytest.ini"), str(repo / "tests")])
+
+Actual result:
+~~~text
+...................................................                      [100%]
+51 passed, 3 warnings in 2.53s
+~~~
+
+The warnings remain dependency/FastAPI deprecations. One earlier targeted run accidentally reached the configured music provider because the speaker test retained its default emotion; the provider returned HTTP 429 and produced no audio. The test now disables that path, and the final focused and full-suite runs passed without provider requests. No approved live test was run.
+
 ## Section-by-section status
 
 | # | Blueprint section | Status | Evidence (file and existing test coverage) |
@@ -28,43 +42,43 @@ The 3 warnings are dependency/application deprecations (opentelemetry._logs and 
 | 1 | Product Vision | PARTIAL | README.md, src/anime_ai/workers/tasks.py; no end-to-end test. |
 | 2 | Master Architecture | PARTIAL | src/anime_ai/api/v1/router.py, src/anime_ai/workers/celery_app.py; no integration test across stages. |
 | 3 | Input Layer | PARTIAL | src/anime_ai/ai/input/{detector,extractors,pipeline,vision}.py, src/anime_ai/api/v1/story.py; tests/test_input.py covers TXT, DOCX, unknown type and one upload. Scanned PDF, image understanding and manga sequencing have no test. |
-| 4 | Story Brain | PARTIAL | src/anime_ai/ai/story/{schema,parser,merge}.py; tests/test_story.py covers parsing/merge, with one failing duplicate-warning assertion. |
+| 4 | Story Brain | PARTIAL | src/anime_ai/ai/story/{schema,parser,merge}.py; tests/test_story.py and tests/test_milestone1_bugs.py cover parsing and the duplicate-warning case; broader blueprint work remains. |
 | 5 | Story Graph | PARTIAL | src/anime_ai/ai/story/graph.py, src/anime_ai/api/v1/story.py; no graph test. |
 | 6 | World Memory | PARTIAL | src/anime_ai/ai/world/{schema,engine}.py, src/anime_ai/api/v1/world.py; world data is derived from a Story Bible, not yet used in generation/continuity; no test. |
 | 7 | Character Engine | PARTIAL | src/anime_ai/ai/character/engine.py, src/anime_ai/ai/image/engine.py; name-based profiles/reference packs, no stable character ID; no test. |
-| 8 | Character Consistency Engine | PARTIAL | src/anime_ai/ai/image/engine.py, src/anime_ai/ai/critic/media.py, src/anime_ai/workers/tasks.py; retries exist, but failed final images are still saved; no test. |
+| 8 | Character Consistency Engine | PARTIAL | src/anime_ai/ai/image/engine.py, src/anime_ai/ai/critic/media.py, src/anime_ai/workers/tasks.py; failed images are marked needs_review and blocked from video/render until approval; tests/test_milestone1_bugs.py covers retries and render gating. Reference selection and the rest of the blueprint remain. |
 | 9 | Anime Director AI | PARTIAL | src/anime_ai/ai/director/engine.py, src/anime_ai/api/v1/director.py; the active package path is rule-based; no test. |
 | 10 | Episode Engine | PARTIAL | src/anime_ai/ai/episode/planner.py; AI planner exists but full pipeline does not call it; no test. |
-| 11 | Storyboard Engine | PARTIAL | src/anime_ai/ai/storyboard/engine.py; rule-based path creates one 45s shot per scene; no test. |
+| 11 | Storyboard Engine | PARTIAL | src/anime_ai/ai/storyboard/engine.py; rule-based and AI paths split shots longer than 15s while preserving planned duration; tests/test_milestone1_bugs.py covers both. M2 shot planning details remain. |
 | 12 | Visual Generation Engine | PARTIAL | src/anime_ai/ai/image/engine.py; shot and character reference generation exist, but no distinct background/prop/pose/expression engines or shared style setting; no test. |
-| 13 | Motion Engine | PARTIAL | src/anime_ai/ai/motion/engine.py; motion prompt exists, but current sound-list concatenation raises TypeError; no test. |
-| 14 | Video Engine | PARTIAL | src/anime_ai/ai/video/engine.py, src/anime_ai/ai/router/media.py; generation is capped at 3-15s while scene timelines default to 45s; no test. |
-| 15 | Critic AI | PARTIAL | src/anime_ai/ai/critic/media.py, src/anime_ai/workers/tasks.py; image checks cover only part of the blueprint and do not gate failed assets; no test. |
-| 16 | Audio Blueprint | PARTIAL | src/anime_ai/ai/audio/{engine,planner}.py, src/anime_ai/rendering/ffmpeg.py; voice/music paths exist, SFX are procedural noise/sweeps, and mixing has no dialogue ducking; no test. |
-| 17 | Lip Sync | PARTIAL | src/anime_ai/ai/lipsync/engine.py, src/anime_ai/api/v1/production.py; produces estimated viseme cues, not mouth animation; no test. |
+| 13 | Motion Engine | PARTIAL | src/anime_ai/ai/motion/engine.py; sound cues are joined safely; tests/test_milestone1_bugs.py::test_motion_prompt_accepts_multiple_sound_cues. The wider motion planner remains. |
+| 14 | Video Engine | PARTIAL | src/anime_ai/ai/router/media.py and src/anime_ai/ai/storyboard/engine.py; storyboard segments now fit the 15s provider cap and preserve scene duration; tests/test_milestone1_bugs.py covers 45s plans. No live video generation was run. |
+| 15 | Critic AI | PARTIAL | src/anime_ai/ai/critic/media.py and src/anime_ai/workers/tasks.py; absent characters/location are optional, and failed images require review before video/render; tests/test_milestone1_bugs.py covers scenery and gating. Full section-15 coverage remains. |
+| 16 | Audio Blueprint | PARTIAL | src/anime_ai/ai/audio/planner.py and src/anime_ai/workers/tasks.py use dialogue_speakers for planning and voice selection; tests/test_milestone1_bugs.py covers speaker mapping. SFX quality and dialogue ducking remain. |
+| 17 | Lip Sync | PARTIAL | src/anime_ai/ai/lipsync/engine.py now creates speaker-specific line tracks; tests/test_milestone1_bugs.py covers speaker mapping. Timing is still estimated and there is no mouth animation. |
 | 18 | Editor AI | PARTIAL | src/anime_ai/ai/production/plans.py, src/anime_ai/rendering/ffmpeg.py, frontend/index.html; basic timeline/concatenation only, no timeline editor or full transition/audio controls; no test. |
-| 19 | Final Render | PARTIAL | src/anime_ai/rendering/ffmpeg.py; MP4 path exists, opening/ending fields are unused, and no ffprobe output validation exists; no render test. |
+| 19 | Final Render | PARTIAL | src/anime_ai/workers/tasks.py blocks final render while a shot image needs review; tests/test_milestone1_bugs.py covers the gate. FFmpeg output was not rendered or ffprobed in M1; opening/ending fields remain unused. |
 | 20 | Memory Architecture | PARTIAL | src/anime_ai/ai/memory/{store,context,retrieval,assets}.py; SQLite, short-term context and keyword search exist; no vector retrieval; no tests for the new memory paths. |
 | 21 | Model Architecture | PARTIAL | src/anime_ai/ai/router/{model_router,media}.py, src/anime_ai/models/registry.py; interfaces exist, but only Gemini is an implemented provider and registry entries do not drive routing; tests/test_llm.py covers only fake text adapter behavior. |
 | 22 | Training System | BLOCKED | src/anime_ai/training/{datasets,evaluation}.py, src/anime_ai/api/v1/training.py; cleaning/evaluation/registry scaffolding exists, but no annotation or fine-tuning runner. Training needs user data and GPU resources. |
 | 23 | Database Blueprint | PARTIAL | src/anime_ai/ai/memory/store.py, src/anime_ai/services/identity.py, migrations/001_core_schema.sql; runtime is SQLite and does not persist the full episode/scene/shot relational model; no DB adapter test. |
-| 24 | Backend Blueprint | PARTIAL | src/anime_ai/api/v1/, src/anime_ai/services/identity.py; major API groups exist, but scene/shot/audio/render service boundaries are incomplete; tests cover only input, LLM, story and health. |
+| 24 | Backend Blueprint | PARTIAL | src/anime_ai/api/v1/media.py adds an authenticated asset-approval route using assert_asset_access; tests/test_milestone1_bugs.py covers the route. Broader service boundaries remain incomplete. |
 | 25 | Job System | PARTIAL | src/anime_ai/workers/{celery_app,tasks}.py, src/anime_ai/ai/jobs/store.py, src/anime_ai/api/v1/jobs.py; Celery jobs exist, but no resume/checkpoint, per-shot progress, or run-level API-call budget; no worker tests. |
-| 26 | Infrastructure | PARTIAL | Dockerfile, docker-compose.yml, docker-compose.gpu.yml, infrastructure/README.md; Docker/Redis files exist but clean-clone deployment was not run; no cloud object-storage adapter. |
-| 27 | Security | PARTIAL | src/anime_ai/core/security.py, src/anime_ai/services/identity.py, src/anime_ai/api/v1/media.py, src/anime_ai/main.py; auth/project checks/signed URLs/rate limit exist, but there are no security tests, secrets are not encrypted at rest, and the limiter is process-local. |
+| 26 | Infrastructure | PARTIAL | Dockerfile, docker-compose.yml, docker-compose.gpu.yml; clean-clone deployment was not run and no cloud object-storage adapter exists. |
+| 27 | Security | PARTIAL | src/anime_ai/core/security.py, src/anime_ai/services/identity.py and src/anime_ai/api/v1/media.py; approval checks asset access. Wider security coverage, at-rest secret handling and distributed rate limiting remain. |
 | 28 | Complete Software Folder Blueprint | PARTIAL | frontend/index.html, src/anime_ai/, migrations/, training/, evaluation/, monitoring/, infrastructure/; several editor UIs and storage/database adapters are absent. |
 | 29 | Development Roadmap | MISSING | No tracked implementation roadmap matching the 13 phases; the source PDF is the only complete roadmap. |
-| 30 | Final Product Flow | PARTIAL | src/anime_ai/workers/tasks.py, src/anime_ai/ai/director/engine.py, src/anime_ai/rendering/ffmpeg.py; a full-pipeline task is wired but not proven end-to-end and has the issues below; no E2E test. |
+| 30 | Final Product Flow | PARTIAL | src/anime_ai/workers/tasks.py; M1 regressions are covered by tests/test_milestone1_bugs.py, but the full story-to-MP4 path is not yet proven end-to-end. |
 | 31 | Strategic Recommendation | PARTIAL | src/anime_ai/ai/router/, src/anime_ai/training/; adapters and training scaffolding follow the replaceable-model direction, while memory/critic/production requirements remain incomplete; no strategic-flow test. |
 
-## Confirmed known issues for Milestone 1
+## Milestone 1 bug outcomes and remaining audit findings
 
-1. **Motion prompt crashes on list-valued sound cues.** motion_prompt() concatenates shot.sound (a list) with strings. Evidence: src/anime_ai/ai/motion/engine.py. No existing test covers it.
-2. **Generated clip duration cannot meet the current timeline duration.** PlannedScene.duration_seconds defaults to 45s; the provider clamps generated video to 3-15s; the timeline still budgets the shot duration. Evidence: src/anime_ai/ai/episode/planner.py, src/anime_ai/ai/router/media.py, src/anime_ai/ai/production/plans.py. No duration test.
-3. **Dialogue speakers are ignored downstream.** Timeline subtitle speakers are selected by character index; _generate_audio() also picks a character by line index; lip-sync picks the first shot character. Evidence: src/anime_ai/ai/production/plans.py, src/anime_ai/workers/tasks.py, src/anime_ai/ai/lipsync/engine.py. No test.
-4. **Scenery-only shots fail image critique.** character_reference and location are mandatory checks. Evidence: src/anime_ai/ai/critic/media.py. No critic test.
-5. **Three failed image attempts still produce a saved, usable asset.** The last attempt is saved with its failed critic report; there is no needs_review state and the render path does not reject it. Evidence: src/anime_ai/workers/tasks.py, src/anime_ai/ai/memory/assets.py, src/anime_ai/rendering/ffmpeg.py. No test.
-6. **Duplicate warning test fails on case.** check_bible() emits “Duplicate character: ...”; the test searches for lowercase “duplicate” case-sensitively. Evidence: src/anime_ai/ai/story/parser.py, tests/test_story.py::test_check_bible_flags_unknown_names_and_duplicates. Test output above.
+1. **RESOLVED: motion sound cues.** motion_prompt() joins list-valued sound cues before searching; tests/test_milestone1_bugs.py::test_motion_prompt_accepts_multiple_sound_cues passes.
+2. **RESOLVED: long scene duration mismatch.** Rule-based and AI storyboard paths split 45s shots into segments at or below the provider 15s cap without losing total planned duration; tests/test_milestone1_bugs.py::test_45_second_scene_is_split_to_supported_video_durations passes.
+3. **RESOLVED: dialogue speaker mapping.** Subtitles, audio plans, voice selection and lip-sync tracks honor dialogue_speakers with a character fallback; tests/test_milestone1_bugs.py::test_dialogue_speakers_are_used_by_subtitles_audio_plan_lipsync_and_voice passes.
+4. **RESOLVED: scenery critique requirements.** Character and location checks are included only when those facts exist; tests/test_milestone1_bugs.py::test_critic_allows_scenery_without_character_or_location passes.
+5. **RESOLVED: failed image review gate.** The third failed image is marked needs_review; video generation and final rendering reject it until approval, and POST /api/v1/media/{asset_id}/approve persists approval; tests/test_milestone1_bugs.py covers retry metadata, render blocking, API approval and store persistence.
+6. **RESOLVED: duplicate warning case.** check_bible() now emits a lowercase duplicate warning; tests/test_story.py::test_check_bible_flags_unknown_names_and_duplicates passes.
 7. **Full pipeline bypasses AI planners.** create_director_package() calls deterministic plan_episodes() and build_storyboard(); it does not call the AI variants or log fallback. Evidence: src/anime_ai/ai/director/engine.py, src/anime_ai/workers/tasks.py. No director test.
 8. **Reference images are not selected by shot pose/emotion.** The worker stores only the first character reference found, despite generating multiple views. Evidence: src/anime_ai/workers/tasks.py. No test.
 9. **World context is not fed into shot prompts or continuity.** World Bible is derivable/savable, but image prompting and continuity checks operate without it. Evidence: src/anime_ai/ai/world/engine.py, src/anime_ai/ai/image/engine.py, src/anime_ai/ai/critic/continuity.py. No test.
@@ -89,6 +103,6 @@ Model IDs currently present in src/anime_ai/core/config.py were checked against 
 
 These are documentation checks only. No real provider call was made, so runtime account access, quotas, and live responses remain unverified.
 
-## M0 exit
+## Milestone 1 exit
 
-Next milestone is Milestone 1 (known bugs). Per the requested workflow, wait for the user to say continue before changing application code.
+M1 is complete and locally committed. Per the requested workflow, stop here and wait for the user to say continue before starting Milestone 2.
