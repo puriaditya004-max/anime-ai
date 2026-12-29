@@ -1,6 +1,6 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from anime_ai.ai.audio.planner import AudioCue, AudioPlan
+from anime_ai.ai.audio.planner import AudioPlan
 from anime_ai.ai.storyboard.engine import StoryboardPlan
 
 
@@ -34,13 +34,39 @@ class TimelineClip(BaseModel):
     start_seconds: float
     duration_seconds: float
     media_path: str | None = None
+    transition: str = "cut"
+    fade_in_seconds: float = 0.0
+    fade_out_seconds: float = 0.0
+
+
+class AudioClip(BaseModel):
+    shot_id: str
+    start_seconds: float
+    duration_seconds: float
+    media_path: str
+    category: str
+    gain: float = 1.0
+
+
+class SubtitleCue(BaseModel):
+    start_seconds: float
+    end_seconds: float
+    text: str
+    speaker: str = ""
 
 
 class EditTimeline(BaseModel):
     story_title: str
-    fps: int
+    fps: int = 24
+    width: int = 1280
+    height: int = 720
     video_clips: list[TimelineClip]
-    audio_plan: AudioPlan | None
+    audio_clips: list[AudioClip] = Field(default_factory=list)
+    subtitle_cues: list[SubtitleCue] = Field(default_factory=list)
+    audio_plan: AudioPlan | None = None
+    color_grade: str = "neutral"
+    opening_path: str | None = None
+    ending_path: str | None = None
     total_duration_seconds: float
 
 
@@ -54,18 +80,15 @@ def build_image_plan(storyboard: StoryboardPlan) -> ImageGenerationPlan:
             f"Camera: {shot.camera}" if shot.camera else "",
             f"Lighting: {shot.lighting}" if shot.lighting else "",
         ]
-        prompts.append(
-            ImagePrompt(
-                shot_id=shot.shot_id,
-                prompt=(
-                    "Create one anime storyboard frame. Preserve supplied character identities "
-                    "and use only these details; leave unspecified details open. "
-                    + " ".join(part for part in details if part)
-                ),
-                character_names=shot.characters,
-                location=shot.location,
-            )
-        )
+        prompts.append(ImagePrompt(
+            shot_id=shot.shot_id,
+            prompt=(
+                "Create one original anime production frame. Preserve supplied character "
+                "identities, and do not add unstated plot details. " + " ".join(part for part in details if part)
+            ),
+            character_names=shot.characters,
+            location=shot.location,
+        ))
     return ImageGenerationPlan(story_title=storyboard.story_title, prompts=prompts)
 
 
@@ -74,11 +97,8 @@ def build_motion_plan(storyboard: StoryboardPlan) -> MotionPlan:
         story_title=storyboard.story_title,
         shots=[
             MotionShot(
-                shot_id=shot.shot_id,
-                action=shot.action,
-                character_names=shot.characters,
-                duration_seconds=shot.duration_seconds,
-                camera_motion=shot.camera,
+                shot_id=shot.shot_id, action=shot.action, character_names=shot.characters,
+                duration_seconds=shot.duration_seconds, camera_motion=shot.camera,
             )
             for shot in storyboard.shots
         ],
@@ -86,39 +106,8 @@ def build_motion_plan(storyboard: StoryboardPlan) -> MotionPlan:
 
 
 def build_audio_plan(storyboard: StoryboardPlan) -> AudioPlan:
-    cues = []
-    for shot in storyboard.shots:
-        if shot.emotion:
-            cues.append(
-                AudioCue(
-                    shot_id=shot.shot_id,
-                    category="music_mood",
-                    description=f"Scene mood: {shot.emotion}",
-                    emotion=shot.emotion,
-                    dialogue=shot.dialogue,
-                )
-            )
-        if shot.dialogue:
-            cues.append(
-                AudioCue(
-                    shot_id=shot.shot_id,
-                    category="voice",
-                    description="Use supplied dialogue; voice profile is not assigned yet.",
-                    emotion=shot.emotion,
-                    dialogue=shot.dialogue,
-                )
-            )
-        for sound in shot.sound:
-            cues.append(
-                AudioCue(
-                    shot_id=shot.shot_id,
-                    category="sfx",
-                    description=sound,
-                    emotion=shot.emotion,
-                    dialogue=[],
-                )
-            )
-    return AudioPlan(story_title=storyboard.story_title, cues=cues)
+    from anime_ai.ai.audio.planner import build_audio_plan as build
+    return build(storyboard)
 
 
 def build_timeline(
@@ -126,22 +115,31 @@ def build_timeline(
     audio_plan: AudioPlan | None = None,
     default_duration: float = 5.0,
 ) -> EditTimeline:
-    clips = []
+    clips, subtitles, audio_clips = [], [], []
     cursor = 0.0
     for shot in storyboard.shots:
-        duration = shot.duration_seconds or default_duration
-        clips.append(
-            TimelineClip(
-                shot_id=shot.shot_id,
-                start_seconds=cursor,
-                duration_seconds=duration,
-            )
-        )
+        duration = max(0.1, float(shot.duration_seconds or default_duration))
+        clips.append(TimelineClip(shot_id=shot.shot_id, start_seconds=cursor, duration_seconds=duration))
+        if shot.dialogue:
+            per_line = duration / len(shot.dialogue)
+            for index, line in enumerate(shot.dialogue):
+                start = cursor + index * per_line
+                subtitles.append(SubtitleCue(
+                    start_seconds=start, end_seconds=min(cursor + duration, start + per_line),
+                    text=line, speaker=shot.characters[min(index, len(shot.characters)-1)] if shot.characters else "",
+                ))
         cursor += duration
+    if audio_plan:
+        audio_clips = [
+            AudioClip(
+                shot_id=cue.shot_id, start_seconds=cue.start_seconds,
+                duration_seconds=max(0.1, cue.duration_seconds), media_path="",
+                category=cue.category,
+            )
+            for cue in audio_plan.cues
+        ]
     return EditTimeline(
-        story_title=storyboard.story_title,
-        fps=24,
-        video_clips=clips,
-        audio_plan=audio_plan,
-        total_duration_seconds=cursor,
+        story_title=storyboard.story_title, fps=24, video_clips=clips,
+        audio_clips=audio_clips, subtitle_cues=subtitles,
+        audio_plan=audio_plan, total_duration_seconds=cursor,
     )

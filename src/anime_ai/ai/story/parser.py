@@ -31,7 +31,7 @@ Rules:
   states such as wet, soaked, injured or tired.
 - Copy words exactly. Never join two words together and always put a space after a comma.
 - A line like "[Continuing: Chapter 3]" only tells you which chapter this part continues.
-  Use that chapter name for events when no new chapter heading appears.
+  Use that chapter name for events when no new chapter heading appears.\n- Extract important dialogue, story arcs, conflicts, timeline markers, and world rules when present.\n- Keep dialogue verbatim and attach it to the event where it occurs.\n- Do not invent an arc, conflict, power, location, or rule that the source does not establish.
 """
 
 OVERVIEW_SYSTEM_PROMPT = """You combine part-by-part notes of ONE story into a single overview.
@@ -153,33 +153,47 @@ def parse_story(
 
 
 def check_bible(bible: StoryBible) -> list[str]:
-    """LLM ke output me consistency problems dhundhta hai (galat/ajeeb naam, khaali lists)."""
+    """Validate references and ordering in a structured Story Bible."""
     warnings: list[str] = []
-
     if not bible.characters:
-        warnings.append("Koi character nahi mila.")
+        warnings.append("No characters were found.")
+    if not bible.events:
+        warnings.append("No story events were found.")
 
     known: set[str] = set()
     seen: set[str] = set()
-    for c in bible.characters:
-        key = c.name.strip().lower()
+    for character in bible.characters:
+        key = character.name.strip().casefold()
+        if not key:
+            warnings.append("A character has an empty name.")
         if key in seen:
-            warnings.append(f"Character duplicate hai: '{c.name}'")
+            warnings.append(f"Duplicate character: '{character.name}'")
         seen.add(key)
         known.add(key)
-        known.update(a.strip().lower() for a in c.aliases)
+        known.update(alias.strip().casefold() for alias in character.aliases)
 
-    for r in bible.relationships:
-        for who in (r.source, r.target):
-            if who.strip().lower() not in known:
-                warnings.append(f"Relationship me unknown character: '{who}'")
+    for relationship in bible.relationships:
+        for name in (relationship.source, relationship.target):
+            if name.strip().casefold() not in known:
+                warnings.append(f"Relationship references unknown character: '{name}'")
+        if relationship.source.strip().casefold() == relationship.target.strip().casefold():
+            warnings.append(f"Relationship for '{relationship.source}' points to itself.")
 
-    for e in bible.events:
-        for who in e.characters:
-            if who.strip().lower() not in known:
-                warnings.append(f"Event {e.order} me unknown character: '{who}'")
+    for event in bible.events:
+        for name in event.characters:
+            if name.strip().casefold() not in known:
+                warnings.append(f"Event {event.order} references unknown character: '{name}'")
+        for line in event.dialogue:
+            if line.speaker and line.speaker.strip().casefold() not in known:
+                warnings.append(f"Event {event.order} dialogue references unknown speaker: '{line.speaker}'")
 
-    if not bible.events:
-        warnings.append("Koi event nahi mila.")
+    for item in bible.objects:
+        if item.owner and item.owner.strip().casefold() not in known:
+            warnings.append(f"Object '{item.name}' has unknown owner '{item.owner}'.")
 
+    orders = [event.order for event in bible.events]
+    if len(orders) != len(set(orders)):
+        warnings.append("Event order contains duplicates.")
+    if orders != sorted(orders):
+        warnings.append("Events are not in chronological order.")
     return warnings

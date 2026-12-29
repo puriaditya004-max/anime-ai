@@ -13,4 +13,16 @@ celery_app.conf.update(
     task_serializer="json",
     result_serializer="json",
     accept_content=["json"],
+    task_routes={
+        "anime_ai.generate_episode_plan": {"queue": "story"},
+        "anime_ai.generate_storyboard_plan": {"queue": "story"},
+        "anime_ai.generate_character_references": {"queue": "image"},
+        "anime_ai.generate_shot_images": {"queue": "image"},
+        "anime_ai.generate_video_clips": {"queue": "video"},
+        "anime_ai.generate_audio_tracks": {"queue": "audio"},
+        "anime_ai.render_timeline": {"queue": "render"},
+        "anime_ai.run_production_pipeline": {"queue": "production"},
+    },
+    worker_prefetch_multiplier=1,
+    task_acks_late=True,
 )

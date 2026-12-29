@@ -1,0 +1,24 @@
+services:
+  image-worker:
+    profiles: ["gpu"]
+    build: .
+    command: ["celery", "-A", "anime_ai.workers.celery_app:celery_app", "worker", "--loglevel=INFO", "--queues=image"]
+    env_file: [.env]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /app/storage
+    volumes: [appstorage:/app/storage]
+    depends_on: [redis]
+    gpus: all
+
+  video-worker:
+    profiles: ["gpu"]
+    build: .
+    command: ["celery", "-A", "anime_ai.workers.celery_app:celery_app", "worker", "--loglevel=INFO", "--queues=video"]
+    env_file: [.env]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /app/storage
+    volumes: [appstorage:/app/storage]
+    depends_on: [redis]
+    gpus: all

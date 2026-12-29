@@ -1,23 +1,221 @@
+from pathlib import Path
+
+from anime_ai.ai.audio.engine import generate_scene_music, generate_sound_effect, synthesize_dialogue
+from anime_ai.ai.director import create_director_package
 from anime_ai.ai.episode.planner import plan_episodes_with_ai
+from anime_ai.ai.image.engine import generate_character_reference, generate_shot_image
 from anime_ai.ai.jobs import store as job_store
 from anime_ai.ai.memory import store as memory_store
+from anime_ai.ai.memory.assets import read_media_asset, record_generation, save_media_asset
+from anime_ai.ai.motion.engine import generate_motion_clip
+from anime_ai.ai.production.plans import build_audio_plan, build_timeline
 from anime_ai.ai.story import StoryBible
-from anime_ai.ai.storyboard.engine import build_storyboard_with_ai
+from anime_ai.ai.storyboard.engine import StoryboardPlan, build_storyboard, build_storyboard_with_ai
+from anime_ai.ai.critic.media import critique_shot
+from anime_ai.core.config import settings
+from anime_ai.rendering.ffmpeg import render_timeline
 from anime_ai.workers.celery_app import celery_app
+
+
+def _load_bible(bible_id: str):
+    saved = memory_store.get_story_bible(bible_id)
+    if saved is None:
+        raise KeyError(f"Story Bible not found: {bible_id}")
+    return StoryBible.model_validate(saved["story_bible"])
+
+
+def _load_storyboard(asset_id: str):
+    asset = memory_store.get_generated_asset(asset_id)
+    if asset is None or asset["asset_type"] != "storyboard_plan":
+        raise KeyError(f"Storyboard not found: {asset_id}")
+    return asset, StoryboardPlan.model_validate(asset["content"])
+
+
+def _load_image_reference(bible_id: str, shot_id: str):
+    assets = memory_store.list_generated_assets(
+        memory_store.get_story_bible(bible_id)["project_id"],
+        bible_id=bible_id, asset_type="shot_image",
+    )
+    for item in assets:
+        asset = memory_store.get_generated_asset(item["asset_id"])
+        if asset and asset["content"].get("shot_id") == shot_id:
+            _row, data = read_media_asset(item["asset_id"])
+            return data, asset["content"].get("mime_type", "image/png")
+    return None
+
+
+def _generate_character_references(bible_id: str):
+    bible = _load_bible(bible_id)
+    saved_ids = []
+    labels = ["front", "side", "back", "close-up", "full body", "happy", "sad", "angry", "fighting", "running", "sitting"]
+    for character in bible.characters:
+        for label in labels:
+            media, prompt = generate_character_reference(bible, character.name, label)
+            asset = save_media_asset(
+                bible_id, "character_reference_image", media.data, media.mime_type,
+                {"character_name": character.name, "view": label, "prompt": prompt,
+                 "provider": media.provider, "model": media.model},
+            )
+            record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": prompt})
+            saved_ids.append(asset["asset_id"])
+    return memory_store.save_generated_asset(
+        bible_id, "character_reference_batch", {"reference_asset_ids": saved_ids, "count": len(saved_ids)}
+    )
+
+
+def _generate_images(bible_id: str, storyboard: StoryboardPlan):
+    bible = _load_bible(bible_id)
+    profiles = {item.name.casefold(): item for item in bible.characters}
+    asset_rows = memory_store.list_generated_assets(
+        memory_store.get_story_bible(bible_id)["project_id"],
+        bible_id=bible_id, asset_type="character_reference_image",
+    )
+    references_by_character = {}
+    for row in asset_rows:
+        asset = memory_store.get_generated_asset(row["asset_id"])
+        if asset:
+            name = asset["content"].get("character_name", "").casefold()
+            if name and name not in references_by_character:
+                _asset, data = read_media_asset(row["asset_id"])
+                references_by_character[name] = (data, asset["content"].get("mime_type", "image/png"))
+    saved_ids = []
+    for shot in storyboard.shots:
+        refs = []
+        identity_notes = []
+        for name in shot.characters:
+            character = profiles.get(name.casefold())
+            if character:
+                if character.appearance:
+                    identity_notes.append(f"{character.name}: {character.appearance}")
+                reference = references_by_character.get(character.name.casefold())
+                if reference and len(refs) < 6:
+                    refs.append(reference)
+        prompt_override = None
+        last_score = None
+        for attempt in range(3):
+            media, prompt = generate_shot_image(
+                shot, references=refs, identity_notes=identity_notes,
+                prompt_override=prompt_override,
+            )
+            report = critique_shot(shot, media.data, media.mime_type)
+            if report.passed or attempt == 2:
+                asset = save_media_asset(
+                    bible_id, "shot_image", media.data, media.mime_type,
+                    {"shot_id": shot.shot_id, "prompt": prompt, "provider": media.provider,
+                     "model": media.model, "critic": report.model_dump()},
+                )
+                record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": prompt})
+                saved_ids.append(asset["asset_id"])
+                last_score = report
+                break
+            prompt_override = prompt + " Correct these failed checks: " + "; ".join(report.issues)
+        if last_score is None:
+            raise RuntimeError(f"Image generation failed for shot {shot.shot_id}.")
+    return memory_store.save_generated_asset(
+        bible_id, "image_batch", {"shot_image_asset_ids": saved_ids, "count": len(saved_ids)}
+    )
+
+
+def _generate_videos(bible_id: str, storyboard: StoryboardPlan):
+    saved_ids = []
+    for shot in storyboard.shots:
+        reference = _load_image_reference(bible_id, shot.shot_id)
+        media, prompt = generate_motion_clip(shot, reference_image=reference)
+        asset = save_media_asset(
+            bible_id, "shot_video", media.data, media.mime_type,
+            {"shot_id": shot.shot_id, "prompt": prompt, "provider": media.provider, "model": media.model},
+        )
+        record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": prompt})
+        saved_ids.append(asset["asset_id"])
+    return memory_store.save_generated_asset(
+        bible_id, "video_batch", {"shot_video_asset_ids": saved_ids, "count": len(saved_ids)}
+    )
+
+
+def _generate_audio(bible_id: str, storyboard: StoryboardPlan):
+    bible = _load_bible(bible_id)
+    voice_by_name = {item.name.casefold(): item.voice_profile or "Kore" for item in bible.characters}
+    saved_ids = []
+    for shot in storyboard.shots:
+        for index, line in enumerate(shot.dialogue):
+            character = shot.characters[min(index, len(shot.characters)-1)] if shot.characters else ""
+            voice = voice_by_name.get(character.casefold(), "Kore")
+            media, prompt = synthesize_dialogue(shot.model_copy(update={"dialogue": [line]}), voice)
+            asset = save_media_asset(
+                bible_id, "dialogue_audio", media.data, media.mime_type,
+                {"shot_id": shot.shot_id, "character": character, "dialogue": line, "prompt": prompt, "provider": media.provider, "model": media.model},
+            )
+            record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": prompt})
+            saved_ids.append(asset["asset_id"])
+        if shot.emotion:
+            media, prompt = generate_scene_music(shot)
+            asset = save_media_asset(
+                bible_id, "music_audio", media.data, media.mime_type,
+                {"shot_id": shot.shot_id, "prompt": prompt, "provider": media.provider, "model": media.model},
+            )
+            record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": prompt})
+            saved_ids.append(asset["asset_id"])
+        for cue in shot.sound:
+            media = generate_sound_effect(shot, cue)
+            asset = save_media_asset(
+                bible_id, "sfx_audio", media.data, media.mime_type,
+                {"shot_id": shot.shot_id, "prompt": cue, "provider": media.provider, "model": media.model},
+            )
+            record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": cue})
+            saved_ids.append(asset["asset_id"])
+    return memory_store.save_generated_asset(
+        bible_id, "audio_batch", {"audio_asset_ids": saved_ids, "count": len(saved_ids)}
+    )
+
+
+def _render_asset(bible_id: str, timeline_asset_id: str):
+    from anime_ai.ai.production.plans import AudioClip, EditTimeline
+    timeline_asset = memory_store.get_generated_asset(timeline_asset_id)
+    if timeline_asset is None or timeline_asset["asset_type"] != "timeline_manifest":
+        raise KeyError("Timeline manifest not found.")
+    timeline = EditTimeline.model_validate(timeline_asset["content"])
+    all_assets = memory_store.list_generated_assets(timeline_asset["project_id"], bible_id=bible_id)
+    by_shot = {}
+    audio_by_shot = {}
+    for row in all_assets:
+        if row["asset_type"] not in {"shot_video", "dialogue_audio", "music_audio", "sfx_audio"}:
+            continue
+        asset = memory_store.get_generated_asset(row["asset_id"])
+        if not asset:
+            continue
+        shot_id = asset["content"].get("shot_id")
+        if row["asset_type"] == "shot_video":
+            by_shot.setdefault(shot_id, asset)
+        elif shot_id:
+            audio_by_shot.setdefault(shot_id, []).append(asset)
+    for clip in timeline.video_clips:
+        item = by_shot.get(clip.shot_id)
+        if item:
+            clip.media_path = item["content"]["file_path"]
+    timeline.audio_clips = []
+    for clip in timeline.video_clips:
+        for item in audio_by_shot.get(clip.shot_id, []):
+            timeline.audio_clips.append(AudioClip(
+                shot_id=clip.shot_id,
+                start_seconds=clip.start_seconds,
+                duration_seconds=clip.duration_seconds,
+                media_path=item["content"]["file_path"],
+                category=item["asset_type"].replace("_audio", ""),
+            ))
+    result = render_timeline(timeline)
+    file_path = Path(settings.storage_dir) / result["file_path"]
+    return save_media_asset(
+        bible_id, "final_render", file_path.read_bytes(), "video/mp4",
+        {"provider": "ffmpeg", "model": "timeline-renderer", **result},
+    )
 
 
 @celery_app.task(name="anime_ai.generate_episode_plan")
 def generate_episode_plan(job_id: str, bible_id: str, events_per_episode: int = 5):
     job_store.update_job(job_id, "running")
     try:
-        saved = memory_store.get_story_bible(bible_id)
-        if saved is None:
-            raise KeyError(f"Story Bible nahi mili: {bible_id}")
-        bible = StoryBible.model_validate(saved["story_bible"])
-        plan = plan_episodes_with_ai(bible, events_per_episode=events_per_episode)
-        asset = memory_store.save_generated_asset(
-            bible_id, "episode_plan", plan.model_dump()
-        )
+        plan = plan_episodes_with_ai(_load_bible(bible_id), events_per_episode=events_per_episode)
+        asset = memory_store.save_generated_asset(bible_id, "episode_plan", plan.model_dump())
         job_store.update_job(job_id, "succeeded", result_asset_id=asset["asset_id"])
         return asset
     except Exception as exc:
@@ -29,19 +227,105 @@ def generate_episode_plan(job_id: str, bible_id: str, events_per_episode: int = 
 def generate_storyboard_plan(job_id: str, bible_id: str, events_per_episode: int = 5):
     job_store.update_job(job_id, "running")
     try:
-        saved = memory_store.get_story_bible(bible_id)
-        if saved is None:
-            raise KeyError(f"Story Bible nahi mili: {bible_id}")
-        from anime_ai.ai.episode.planner import plan_episodes
-
-        bible = StoryBible.model_validate(saved["story_bible"])
-        episodes = plan_episodes(bible, events_per_episode=events_per_episode)
+        episodes = plan_episodes_with_ai(_load_bible(bible_id), events_per_episode=events_per_episode)
         storyboard = build_storyboard_with_ai(episodes)
-        asset = memory_store.save_generated_asset(
-            bible_id, "storyboard_plan", storyboard.model_dump()
-        )
+        asset = memory_store.save_generated_asset(bible_id, "storyboard_plan", storyboard.model_dump())
         job_store.update_job(job_id, "succeeded", result_asset_id=asset["asset_id"])
         return asset
+    except Exception as exc:
+        job_store.update_job(job_id, "failed", error=str(exc))
+        raise
+
+
+@celery_app.task(name="anime_ai.generate_character_references")
+def generate_character_references(job_id: str, bible_id: str, unused_asset_id: str = ""):
+    job_store.update_job(job_id, "running")
+    try:
+        result = _generate_character_references(bible_id)
+        job_store.update_job(job_id, "succeeded", result_asset_id=result["asset_id"])
+        return result
+    except Exception as exc:
+        job_store.update_job(job_id, "failed", error=str(exc))
+        raise
+
+
+@celery_app.task(name="anime_ai.generate_shot_images")
+def generate_shot_images(job_id: str, bible_id: str, storyboard_asset_id: str):
+    job_store.update_job(job_id, "running")
+    try:
+        _asset, storyboard = _load_storyboard(storyboard_asset_id)
+        result = _generate_images(bible_id, storyboard)
+        job_store.update_job(job_id, "succeeded", result_asset_id=result["asset_id"])
+        return result
+    except Exception as exc:
+        job_store.update_job(job_id, "failed", error=str(exc))
+        raise
+
+
+@celery_app.task(name="anime_ai.generate_video_clips")
+def generate_video_clips(job_id: str, bible_id: str, storyboard_asset_id: str):
+    job_store.update_job(job_id, "running")
+    try:
+        _asset, storyboard = _load_storyboard(storyboard_asset_id)
+        result = _generate_videos(bible_id, storyboard)
+        job_store.update_job(job_id, "succeeded", result_asset_id=result["asset_id"])
+        return result
+    except Exception as exc:
+        job_store.update_job(job_id, "failed", error=str(exc))
+        raise
+
+
+@celery_app.task(name="anime_ai.generate_audio_tracks")
+def generate_audio_tracks(job_id: str, bible_id: str, storyboard_asset_id: str):
+    job_store.update_job(job_id, "running")
+    try:
+        _asset, storyboard = _load_storyboard(storyboard_asset_id)
+        result = _generate_audio(bible_id, storyboard)
+        job_store.update_job(job_id, "succeeded", result_asset_id=result["asset_id"])
+        return result
+    except Exception as exc:
+        job_store.update_job(job_id, "failed", error=str(exc))
+        raise
+
+
+@celery_app.task(name="anime_ai.render_timeline")
+def render_timeline_job(job_id: str, bible_id: str, timeline_asset_id: str):
+    job_store.update_job(job_id, "running")
+    try:
+        result = _render_asset(bible_id, timeline_asset_id)
+        job_store.update_job(job_id, "succeeded", result_asset_id=result["asset_id"])
+        return result
+    except Exception as exc:
+        job_store.update_job(job_id, "failed", error=str(exc))
+        raise
+
+
+@celery_app.task(name="anime_ai.run_production_pipeline")
+def run_production_pipeline(job_id: str, bible_id: str):
+    job_store.update_job(job_id, "running")
+    try:
+        package = create_director_package(_load_bible(bible_id))
+        storyboard_asset = memory_store.save_generated_asset(bible_id, "storyboard_plan", package.storyboard.model_dump())
+        memory_store.save_generated_asset(bible_id, "world_bible", package.world_bible.model_dump())
+        _generate_character_references(bible_id)
+        image_batch = _generate_images(bible_id, package.storyboard)
+        video_batch = _generate_videos(bible_id, package.storyboard)
+        audio_batch = _generate_audio(bible_id, package.storyboard)
+        lip_sync = memory_store.save_generated_asset(bible_id, "lip_sync_plan", package.lip_sync_plan.model_dump())
+        timeline = package.timeline
+        timeline_asset = memory_store.save_generated_asset(bible_id, "timeline_manifest", timeline.model_dump())
+        render = _render_asset(bible_id, timeline_asset["asset_id"])
+        result = memory_store.save_generated_asset(bible_id, "production_run", {
+            "storyboard_asset_id": storyboard_asset["asset_id"],
+            "image_batch_asset_id": image_batch["asset_id"],
+            "video_batch_asset_id": video_batch["asset_id"],
+            "audio_batch_asset_id": audio_batch["asset_id"],
+            "lip_sync_asset_id": lip_sync["asset_id"],
+            "timeline_asset_id": timeline_asset["asset_id"],
+            "render_asset_id": render["asset_id"],
+        })
+        job_store.update_job(job_id, "succeeded", result_asset_id=result["asset_id"])
+        return result
     except Exception as exc:
         job_store.update_job(job_id, "failed", error=str(exc))
         raise

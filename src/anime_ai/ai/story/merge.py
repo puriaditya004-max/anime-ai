@@ -256,6 +256,28 @@ def merge_bibles(
         setting = next((b.setting for b in partials if b.setting), "")
         themes = _dedupe(t for b in partials for t in b.themes)
 
+    conflicts: dict[str, object] = {}
+    arcs: dict[str, object] = {}
+    for bible in partials:
+        for conflict in bible.conflicts:
+            key = _norm(conflict.name)
+            if key and key not in conflicts:
+                conflicts[key] = conflict.model_copy(update={"participants": _dedupe(canon(name) for name in conflict.participants)})
+        for arc in bible.story_arcs:
+            key = _norm(arc.name)
+            if not key:
+                continue
+            if key not in arcs:
+                arcs[key] = arc.model_copy(update={"characters": _dedupe(canon(name) for name in arc.characters)})
+            else:
+                old_arc = arcs[key]
+                old_arc.event_orders = list(dict.fromkeys(old_arc.event_orders + arc.event_orders))
+                old_arc.characters = _dedupe(old_arc.characters + [canon(name) for name in arc.characters])
+    timeline = _dedupe(item for bible in partials for item in bible.timeline)
+    if not timeline:
+        timeline = [event.time_marker for event in events if event.time_marker]
+    world_rules = _dedupe(item for bible in partials for item in bible.world_rules)
+
     return StoryBible(
         title=next((b.title for b in partials if b.title), title or ""),
         summary=summary,
@@ -267,4 +289,8 @@ def merge_bibles(
         objects=list(objects.values()),
         relationships=list(relationships.values()),
         events=events,
+        timeline=timeline,
+        conflicts=list(conflicts.values()),
+        story_arcs=list(arcs.values()),
+        world_rules=world_rules,
     )

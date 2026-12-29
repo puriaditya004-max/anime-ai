@@ -1,18 +1,46 @@
 services:
-  db:
-    image: pgvector/pgvector:pg16
-    environment:
-      POSTGRES_USER: anime
-      POSTGRES_PASSWORD: anime
-      POSTGRES_DB: anime_ai
-    ports:
-      - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
   redis:
-    image: redis:7
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: .
+    env_file:
+      - .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /app/storage
+      FFMPEG_PATH: ffmpeg
     ports:
-      - "6379:6379"
+      - "8000:8000"
+    volumes:
+      - appstorage:/app/storage
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: ["celery", "-A", "anime_ai.workers.celery_app:celery_app", "worker", "--loglevel=INFO", "--queues=story,image,video,audio,render,production"]
+    env_file:
+      - .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /app/storage
+      FFMPEG_PATH: ffmpeg
+    volumes:
+      - appstorage:/app/storage
+    depends_on:
+      redis:
+        condition: service_healthy
 
 volumes:
-  pgdata:
+  appstorage:
+  redisdata:
