@@ -34,7 +34,18 @@ def build_audio_plan(
     measured = dialogue_durations or {}
     voice_profiles = {name.casefold(): voice for name, voice in (voices or {}).items()}
     for shot in storyboard.shots:
-        duration = max(1.0, float(shot.duration_seconds or 5.0))
+        planned_duration = max(1.0, float(shot.duration_seconds or 5.0))
+        line_durations = []
+        fallback_line_duration = planned_duration / max(1, len(shot.dialogue))
+        for index, _line in enumerate(shot.dialogue):
+            actual_duration = measured.get((shot.shot_id, index))
+            if actual_duration is None:
+                line_durations.append(fallback_line_duration)
+            else:
+                if not math.isfinite(actual_duration) or actual_duration <= 0:
+                    raise ValueError("Measured dialogue durations must be positive and finite.")
+                line_durations.append(float(actual_duration))
+        duration = max(planned_duration, sum(line_durations))
         if shot.emotion:
             cues.append(AudioCue(
                 shot_id=shot.shot_id, category="music",
@@ -42,16 +53,9 @@ def build_audio_plan(
                 emotion=shot.emotion, start_seconds=cursor, duration_seconds=duration,
             ))
         line_cursor = 0.0
-        fallback_line_duration = duration / max(1, len(shot.dialogue))
         for index, line in enumerate(shot.dialogue):
             character = dialogue_speaker(shot, index) or "speaker"
-            actual_duration = measured.get((shot.shot_id, index))
-            if actual_duration is None:
-                line_duration = fallback_line_duration
-            else:
-                if not math.isfinite(actual_duration) or actual_duration <= 0:
-                    raise ValueError("Measured dialogue durations must be positive and finite.")
-                line_duration = float(actual_duration)
+            line_duration = line_durations[index]
             cues.append(AudioCue(
                 shot_id=shot.shot_id, category="voice",
                 description="Speak the supplied dialogue verbatim.",

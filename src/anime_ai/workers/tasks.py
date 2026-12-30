@@ -540,16 +540,55 @@ def _render_asset(bible_id: str, timeline_asset_id: str):
         item = by_shot.get(clip.shot_id)
         if item:
             clip.media_path = item["content"]["file_path"]
-    timeline.audio_clips = []
-    for clip in timeline.video_clips:
-        for item in audio_by_shot.get(clip.shot_id, []):
-            timeline.audio_clips.append(AudioClip(
-                shot_id=clip.shot_id,
-                start_seconds=clip.start_seconds,
-                duration_seconds=clip.duration_seconds,
-                media_path=item["content"]["file_path"],
-                category=item["asset_type"].replace("_audio", ""),
-            ))
+    if timeline.audio_plan and timeline.audio_clips:
+        for clip in timeline.audio_clips:
+            candidates = audio_by_shot.get(clip.shot_id, [])
+            category = clip.category.casefold()
+            if category in {"voice", "dialogue"}:
+                cue = next((cue for cue in timeline.audio_plan.cues if (
+                    cue.shot_id == clip.shot_id and cue.category == "voice"
+                    and cue.line_index == clip.line_index
+                )), None)
+                asset_type = "dialogue_audio"
+                match = lambda item: (
+                    item["asset_type"] == asset_type
+                    and item["content"].get("line_index") == clip.line_index
+                    and (cue is None or item["content"].get("dialogue") == (cue.dialogue[0] if cue.dialogue else ""))
+                )
+            elif category == "music":
+                asset_type = "music_audio"
+                match = lambda item: item["asset_type"] == asset_type
+            else:
+                cue = next((cue for cue in timeline.audio_plan.cues if (
+                    cue.shot_id == clip.shot_id and cue.category == clip.category
+                    and cue.start_seconds == clip.start_seconds
+                )), None)
+                asset_type = "sfx_audio"
+                match = lambda item: (
+                    item["asset_type"] == asset_type
+                    and (cue is None or item["content"].get("prompt") == cue.description)
+                )
+            item = next((asset for asset in candidates if match(asset)), None)
+            if item is None or not item["content"].get("file_path"):
+                raise RuntimeError(
+                    f"Audio asset for {clip.category} cue in shot {clip.shot_id} is missing; refusing an incomplete render."
+                )
+            clip.media_path = item["content"]["file_path"]
+    elif not timeline.audio_plan:
+        # Compatibility for timelines persisted before audio cues were introduced.
+        timeline.audio_clips = []
+        for clip in timeline.video_clips:
+            for item in audio_by_shot.get(clip.shot_id, []):
+                timeline.audio_clips.append(AudioClip(
+                    shot_id=clip.shot_id,
+                    start_seconds=clip.start_seconds,
+                    duration_seconds=min(
+                        clip.duration_seconds,
+                        float(item["content"].get("duration_seconds") or clip.duration_seconds),
+                    ),
+                    media_path=item["content"]["file_path"],
+                    category=item["asset_type"].replace("_audio", ""),
+                ))
     result = render_timeline(timeline)
     file_path = Path(settings.storage_dir) / result["file_path"]
     return save_media_asset(

@@ -152,6 +152,11 @@ def test_ffmpeg_applies_music_ducking_and_category_gain(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0, stderr="")
 
     monkeypatch.setattr(ffmpeg.subprocess, "run", fake_run)
+    monkeypatch.setattr(ffmpeg, "probe_media", lambda _path: {
+        "duration_seconds": 5.0, "video_duration_seconds": 5.0,
+        "audio_duration_seconds": 5.0, "width": 1280, "height": 720,
+        "fps": 24.0, "has_audio": True,
+    })
     result = ffmpeg.render_timeline(timeline)
     filter_graph = commands[0][commands[0].index("-filter_complex") + 1]
 

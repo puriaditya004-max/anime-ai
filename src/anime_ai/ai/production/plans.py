@@ -46,6 +46,7 @@ class AudioClip(BaseModel):
     media_path: str
     category: str
     gain: float = 1.0
+    line_index: int | None = None
 
 
 class SubtitleCue(BaseModel):
@@ -53,6 +54,8 @@ class SubtitleCue(BaseModel):
     end_seconds: float
     text: str
     speaker: str = ""
+    shot_id: str = ""
+    line_index: int | None = None
 
 
 class EditTimeline(BaseModel):
@@ -67,6 +70,8 @@ class EditTimeline(BaseModel):
     color_grade: str = "neutral"
     opening_path: str | None = None
     ending_path: str | None = None
+    opening_duration_seconds: float = 3.0
+    ending_duration_seconds: float = 3.0
     total_duration_seconds: float
 
 
@@ -124,6 +129,14 @@ def build_timeline(
     cursor = 0.0
     for shot in storyboard.shots:
         duration = max(0.1, float(shot.duration_seconds or default_duration))
+        matching_voice_cues = [
+            cue for cue in voice_cues.values() if cue.shot_id == shot.shot_id
+        ]
+        if matching_voice_cues:
+            duration = max(
+                duration,
+                max(cue.start_seconds + cue.duration_seconds for cue in matching_voice_cues) - cursor,
+            )
         clips.append(TimelineClip(shot_id=shot.shot_id, start_seconds=cursor, duration_seconds=duration))
         if shot.dialogue:
             per_line = duration / len(shot.dialogue)
@@ -134,6 +147,7 @@ def build_timeline(
                 subtitles.append(SubtitleCue(
                     start_seconds=start, end_seconds=max(start + 0.05, end),
                     text=line, speaker=dialogue_speaker(shot, index),
+                    shot_id=shot.shot_id, line_index=index,
                 ))
         cursor += duration
     if audio_plan:
@@ -143,6 +157,7 @@ def build_timeline(
                 duration_seconds=max(0.1, cue.duration_seconds), media_path="",
                 category=cue.category,
                 gain={"voice": 1.0, "music": 0.22, "sfx": 0.7}.get(cue.category, 1.0),
+                line_index=cue.line_index,
             )
             for cue in audio_plan.cues
         ]
