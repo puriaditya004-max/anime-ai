@@ -66,7 +66,7 @@ Fake-LLM tests cover both planner calls, both fallback logs, and duration/dialog
 | 11 | Storyboard Engine | PARTIAL | src/anime_ai/ai/storyboard/engine.py reconciles dialogue to source scenes and balances durations into 3-10s shots; tests/test_milestone2_director.py covers AI and rule paths. Advanced shot-level director detail remains. |
 | 12 | Visual Generation Engine | PARTIAL | src/anime_ai/ai/image/engine.py; shot and character reference generation exist, but no distinct background/prop/pose/expression engines or shared style setting; no test. |
 | 13 | Motion Engine | PARTIAL | src/anime_ai/ai/motion/engine.py; sound cues are joined safely; tests/test_milestone1_bugs.py::test_motion_prompt_accepts_multiple_sound_cues. The wider motion planner remains. |
-| 14 | Video Engine | PARTIAL | src/anime_ai/ai/router/media.py and src/anime_ai/ai/storyboard/engine.py; storyboard segments now fit the 15s provider cap and preserve scene duration; tests/test_milestone1_bugs.py covers 45s plans. No live video generation was run. |
+| 14 | Video Engine | PARTIAL | src/anime_ai/ai/router/media.py now retries transient provider failures with exponential backoff; every attempt counts against the job cap. tests/test_milestone4_reliability.py covers retry timing and per-attempt accounting. Video generation remains unverified live. |
 | 15 | Critic AI | PARTIAL | src/anime_ai/ai/critic/media.py and src/anime_ai/workers/tasks.py; absent characters/location are optional, and failed images require review before video/render; tests/test_milestone1_bugs.py covers scenery and gating. Full section-15 coverage remains. |
 | 16 | Audio Blueprint | PARTIAL | src/anime_ai/ai/audio/planner.py and src/anime_ai/workers/tasks.py use dialogue_speakers for planning and voice selection; tests/test_milestone1_bugs.py covers speaker mapping. SFX quality and dialogue ducking remain. |
 | 17 | Lip Sync | PARTIAL | src/anime_ai/ai/lipsync/engine.py now creates speaker-specific line tracks; tests/test_milestone1_bugs.py covers speaker mapping. Timing is still estimated and there is no mouth animation. |
@@ -77,7 +77,7 @@ Fake-LLM tests cover both planner calls, both fallback logs, and duration/dialog
 | 22 | Training System | BLOCKED | src/anime_ai/training/{datasets,evaluation}.py, src/anime_ai/api/v1/training.py; cleaning/evaluation/registry scaffolding exists, but no annotation or fine-tuning runner. Training needs user data and GPU resources. |
 | 23 | Database Blueprint | PARTIAL | src/anime_ai/ai/memory/store.py, src/anime_ai/services/identity.py, migrations/001_core_schema.sql; runtime is SQLite and does not persist the full episode/scene/shot relational model; no DB adapter test. |
 | 24 | Backend Blueprint | PARTIAL | src/anime_ai/api/v1/media.py adds an authenticated asset-approval route using assert_asset_access; tests/test_milestone1_bugs.py covers the route. Broader service boundaries remain incomplete. |
-| 25 | Job System | PARTIAL | src/anime_ai/workers/{celery_app,tasks}.py, src/anime_ai/ai/jobs/store.py, src/anime_ai/api/v1/jobs.py; Celery jobs exist, but no resume/checkpoint, per-shot progress, or run-level API-call budget; no worker tests. |
+| 25 | Job System | PARTIAL | src/anime_ai/workers/tasks.py resumes from saved plans/assets and reports per-shot states; src/anime_ai/ai/jobs/{store,budget}.py persists progress and atomically enforces MAX_API_CALLS_PER_RUN (default 200); GET /api/v1/jobs/{job_id} returns progress and usage. tests/test_milestone4_reliability.py covers reuse, resume, retries, cap and API fields. |
 | 26 | Infrastructure | PARTIAL | Dockerfile, docker-compose.yml, docker-compose.gpu.yml; clean-clone deployment was not run and no cloud object-storage adapter exists. |
 | 27 | Security | PARTIAL | src/anime_ai/core/security.py, src/anime_ai/services/identity.py and src/anime_ai/api/v1/media.py; approval checks asset access. Wider security coverage, at-rest secret handling and distributed rate limiting remain. |
 | 28 | Complete Software Folder Blueprint | PARTIAL | frontend/index.html, src/anime_ai/, migrations/, training/, evaluation/, monitoring/, infrastructure/; several editor UIs and storage/database adapters are absent. |
@@ -98,7 +98,7 @@ Fake-LLM tests cover both planner calls, both fallback logs, and duration/dialog
 9. **RESOLVED in M3: world context in image generation and review.** The world bible, matching location, rules and earlier saved shot summaries are passed into image prompts and critic review. Evidence: src/anime_ai/ai/world/engine.py, src/anime_ai/ai/image/engine.py and src/anime_ai/ai/critic/media.py; tests/test_milestone3_memory_world.py covers world and prior-shot context.
 10. **Audio timeline fidelity is incomplete.** AudioClip.gain is not applied, generated music duration is only prompt text (Lyria 4's documented range is about 45s-5m), and no dialogue ducking exists. Evidence: src/anime_ai/ai/audio/engine.py, src/anime_ai/ai/production/plans.py, src/anime_ai/rendering/ffmpeg.py. No audio/render tests.
 11. **Opening/ending and measured render properties are not verified.** Timeline fields exist but render_timeline() ignores opening_path/ending_path; no ffprobe assertion checks duration, resolution, fps, or audio stream. Evidence: src/anime_ai/ai/production/plans.py, src/anime_ai/rendering/ffmpeg.py. No render test.
-12. **Pipeline resume/idempotency and cost controls are absent.** Re-running generation can regenerate existing assets; jobs have only coarse status and media calls have no run-level cap/backoff. Evidence: src/anime_ai/workers/tasks.py, src/anime_ai/ai/jobs/store.py, src/anime_ai/ai/router/media.py. No worker tests.
+12. **RESOLVED in M4: pipeline resume/idempotency and run-level request controls.** Valid existing image/video/audio/reference/render assets are reused; saved episode/storyboard plans resume the pipeline; retries use exponential backoff; every provider attempt is counted against the job's configurable cap; the job API exposes current step and per-shot state. Evidence: src/anime_ai/workers/tasks.py, src/anime_ai/ai/jobs/{store,budget}.py and src/anime_ai/ai/router/{adapters/gemini,media}.py; tests/test_milestone4_reliability.py.
 13. **PostgreSQL and object storage are not runtime adapters.** migrations/001_core_schema.sql is not wired into the SQLite store; media is local filesystem. Evidence: src/anime_ai/ai/memory/store.py, src/anime_ai/ai/memory/assets.py, infrastructure/README.md. No adapter tests.
 14. **Docker build context can include local secrets.** .dockerignore is absent, Dockerfile runs COPY . ., and .env exists locally (it is ignored by Git but Git ignores do not filter Docker context). .env was not opened or tracked in this audit. Evidence: .dockerignore absent, Dockerfile, .gitignore. No Docker test.
 15. **Interactions requests use server-side storage by default.** _call() does not send store: false; current official Interactions docs state storage is on by default. Evidence: src/anime_ai/ai/router/media.py. No provider test for privacy request fields.
@@ -139,3 +139,18 @@ Actual result:
 ~~~
 
 The warnings are the same dependency/FastAPI deprecations. The new tests use fake providers; no Gemini embedding, image, or other live provider request was made. Gemini embedding model ID `gemini-embedding-2`, REST `embedContent` request shape, task-prefix guidance, recommended output dimensions and the 8,192-token input limit were checked against Google's current [official embeddings documentation](https://ai.google.dev/gemini-api/docs/embeddings). Vector mode remains opt-in (`MEMORY_VECTOR_ENABLED=false` by default), so ordinary memory searches keep keyword behavior until configured.
+
+## Milestone 4 result
+
+M4 is implemented and locally tested. Full-pipeline reruns resume from saved episode/storyboard plans and reuse valid reference, image, video, audio and render assets. Job progress includes stage and per-shot states. Gemini text, media and embedding requests count every actual attempt against the job's atomic cap; transient Gemini failures retry with exponential backoff. `MAX_API_CALLS_PER_RUN` defaults to 200 and is stored per job so later configuration changes do not alter an active run.
+
+Full-suite command: `pytest.main(["-q", "-p", "no:cacheprovider", "-c", str(repo / "pytest.ini"), str(repo / "tests")])`
+
+Actual result:
+~~~text
+........................................................................ [ 94%]
+....                                                                     [100%]
+76 passed, 3 warnings in 2.95s
+~~~
+
+The warnings are the same dependency/FastAPI deprecations. Tests use fake providers and temporary SQLite; no live Gemini calls were made.

@@ -4,11 +4,12 @@ from __future__ import annotations
 import base64
 import json
 import math
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from anime_ai.core.config import settings
 
@@ -40,12 +41,19 @@ class MediaProvider(Protocol):
 class GeminiEmbeddingProvider:
     """Gemini text embedding adapter using the documented embedContent REST API."""
 
-    def __init__(self, api_key: str, model: str = "gemini-embedding-2", timeout: int = 30):
+    RETRYABLE_CODES = {429, 500, 502, 503, 504}
+
+    def __init__(
+        self, api_key: str, model: str = "gemini-embedding-2", timeout: int = 30,
+        max_retries: int = 3, sleep: Callable[[float], None] = time.sleep,
+    ):
         if not api_key:
             raise MediaGenerationError("GEMINI_API_KEY is required for vector memory search.")
         self.api_key = api_key
         self.model = model.removeprefix("models/")
         self.timeout = timeout
+        self.max_retries = max(0, max_retries)
+        self._sleep = sleep
 
     def embed(self, text: str, *, task: str) -> list[float]:
         if task not in {"query", "document"}:
@@ -60,13 +68,29 @@ class GeminiEmbeddingProvider:
             headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key},
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            raise MediaGenerationError(f"Gemini embedding request failed with HTTP {exc.code}.") from None
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            raise MediaGenerationError(f"Gemini embedding request failed: {type(exc).__name__}.") from None
+        from anime_ai.ai.jobs.budget import reserve_provider_call
+
+        payload = None
+        for attempt in range(self.max_retries + 1):
+            reserve_provider_call()
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in self.RETRYABLE_CODES and attempt < self.max_retries:
+                    self._sleep(2**attempt)
+                    continue
+                raise MediaGenerationError(f"Gemini embedding request failed with HTTP {exc.code}.") from None
+            except (urllib.error.URLError, TimeoutError) as exc:
+                if attempt < self.max_retries:
+                    self._sleep(2**attempt)
+                    continue
+                raise MediaGenerationError(f"Gemini embedding request failed: {type(exc).__name__}.") from None
+            except json.JSONDecodeError as exc:
+                raise MediaGenerationError(f"Gemini embedding returned invalid JSON: {type(exc).__name__}.") from None
+        if payload is None:
+            raise MediaGenerationError("Gemini embedding request produced no response.")
         try:
             vector = payload["embeddings"][0]["values"]
             values = [float(value) for value in vector]
@@ -82,12 +106,19 @@ class GeminiInteractionsProvider:
 
     name = "gemini"
 
-    def __init__(self, api_key: str, base_url: str, timeout: int = 300):
+    RETRYABLE_CODES = {429, 500, 502, 503, 504}
+
+    def __init__(
+        self, api_key: str, base_url: str, timeout: int = 300,
+        max_retries: int = 3, sleep: Callable[[float], None] = time.sleep,
+    ):
         if not api_key:
             raise MediaGenerationError("GEMINI_API_KEY is required for media generation.")
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.max_retries = max(0, max_retries)
+        self._sleep = sleep
 
     def _call(self, model: str, input_data: Any, *, response_format=None, generation_config=None) -> dict:
         body: dict[str, Any] = {"model": model, "input": input_data}
@@ -105,19 +136,35 @@ class GeminiInteractionsProvider:
             },
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
+        from anime_ai.ai.jobs.budget import reserve_provider_call
+
+        payload = None
+        for attempt in range(self.max_retries + 1):
+            reserve_provider_call()
             try:
-                detail = json.loads(exc.read().decode("utf-8")).get("error", {}).get("message", "")
-            except Exception:
-                detail = ""
-            raise MediaGenerationError(
-                f"Gemini request failed with HTTP {exc.code}: {detail or 'provider error'}"
-            ) from None
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            raise MediaGenerationError(f"Gemini request failed: {type(exc).__name__}") from None
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in self.RETRYABLE_CODES and attempt < self.max_retries:
+                    self._sleep(2**attempt)
+                    continue
+                try:
+                    detail = json.loads(exc.read().decode("utf-8")).get("error", {}).get("message", "")
+                except Exception:
+                    detail = ""
+                raise MediaGenerationError(
+                    f"Gemini request failed with HTTP {exc.code}: {detail or 'provider error'}"
+                ) from None
+            except (urllib.error.URLError, TimeoutError) as exc:
+                if attempt < self.max_retries:
+                    self._sleep(2**attempt)
+                    continue
+                raise MediaGenerationError(f"Gemini request failed: {type(exc).__name__}") from None
+            except json.JSONDecodeError as exc:
+                raise MediaGenerationError(f"Gemini returned invalid JSON: {type(exc).__name__}") from None
+        if payload is None:
+            raise MediaGenerationError("Gemini request produced no response.")
         if payload.get("status") == "failed":
             raise MediaGenerationError("Gemini interaction failed.")
         return payload

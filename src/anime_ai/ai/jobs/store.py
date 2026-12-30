@@ -1,9 +1,14 @@
 import sqlite3
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
 from anime_ai.core.config import settings
+
+
+class APICallBudgetExceeded(RuntimeError):
+    """The configured maximum number of provider requests for a job was reached."""
 
 
 def _connect():
@@ -22,10 +27,20 @@ def _connect():
             status TEXT NOT NULL,
             result_asset_id TEXT,
             error TEXT,
+            progress_json TEXT NOT NULL DEFAULT '{}',
+            api_call_count INTEGER NOT NULL DEFAULT 0,
+            api_call_limit INTEGER NOT NULL DEFAULT 200,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )"""
     )
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)").fetchall()}
+    if "progress_json" not in columns:
+        db.execute("ALTER TABLE jobs ADD COLUMN progress_json TEXT NOT NULL DEFAULT '{}'" )
+    if "api_call_count" not in columns:
+        db.execute("ALTER TABLE jobs ADD COLUMN api_call_count INTEGER NOT NULL DEFAULT 0")
+    if "api_call_limit" not in columns:
+        db.execute("ALTER TABLE jobs ADD COLUMN api_call_limit INTEGER NOT NULL DEFAULT 200")
     db.commit()
     return db
 
@@ -41,9 +56,10 @@ def create_job(bible_id: str, job_type: str) -> dict:
             raise KeyError(bible_id)
         db.execute(
             """INSERT INTO jobs
-               (job_id, project_id, bible_id, job_type, status, created_at, updated_at)
-               VALUES (?, ?, ?, ?, 'queued', ?, ?)""",
-            (job_id, row["project_id"], bible_id, job_type, now, now),
+               (job_id, project_id, bible_id, job_type, status, api_call_limit, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)""",
+            (job_id, row["project_id"], bible_id, job_type,
+             max(0, settings.max_api_calls_per_run), now, now),
         )
     return get_job(job_id)
 
@@ -58,12 +74,52 @@ def update_job(job_id: str, status: str, *, result_asset_id=None, error=None) ->
         )
 
 
+def update_progress(job_id: str, progress: dict) -> dict | None:
+    current = get_job(job_id)
+    if current is None:
+        return None
+    merged = dict(current["progress"])
+    for key, value in progress.items():
+        if key == "shot_status" and isinstance(value, dict):
+            merged[key] = {**merged.get(key, {}), **value}
+        else:
+            merged[key] = value
+    with _connect() as db:
+        db.execute(
+            "UPDATE jobs SET progress_json = ?, updated_at = ? WHERE job_id = ?",
+            (json.dumps(merged, ensure_ascii=False), datetime.now(timezone.utc).isoformat(), job_id),
+        )
+    return get_job(job_id)
+
+
+def reserve_api_call(job_id: str) -> int:
+    with _connect() as db:
+        result = db.execute(
+            """UPDATE jobs SET api_call_count = api_call_count + 1,
+                      updated_at = ?
+               WHERE job_id = ? AND api_call_count < api_call_limit""",
+            (datetime.now(timezone.utc).isoformat(), job_id),
+        )
+        if result.rowcount == 1:
+            row = db.execute("SELECT api_call_count FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            return int(row["api_call_count"])
+        exists = db.execute("SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    if not exists:
+        raise KeyError(job_id)
+    raise APICallBudgetExceeded("Configured API-call cap for this job has been reached.")
+
+
 def get_job(job_id: str) -> dict | None:
     with _connect() as db:
         row = db.execute(
             """SELECT job_id, project_id, bible_id, job_type, status,
-                      result_asset_id, error, created_at, updated_at
+                      result_asset_id, error, progress_json, api_call_count, api_call_limit,
+                      created_at, updated_at
                FROM jobs WHERE job_id = ?""",
             (job_id,),
         ).fetchone()
-    return dict(row) if row else None
+    if row is None:
+        return None
+    result = dict(row)
+    result["progress"] = json.loads(result.pop("progress_json"))
+    return result

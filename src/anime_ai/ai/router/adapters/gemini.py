@@ -49,8 +49,11 @@ class GeminiAdapter(LLMAdapter):
         return types.GenerateContentConfig(**kwargs)
 
     def _call(self, prompt: str, config):
+        from anime_ai.ai.jobs.budget import reserve_provider_call
+
         last_error = None
         for attempt in range(self.max_retries + 1):
+            reserve_provider_call()
             try:
                 return self.client.models.generate_content(
                     model=self.model, contents=prompt, config=config

@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     voice_model: str = "gemini-3.8-flash-tts"
     music_model: str = "lyria-4"
     media_timeout_seconds: int = 300
+    max_api_calls_per_run: int = 200
 
     story_chunk_chars: int = 30000
     max_upload_bytes: int = 50 * 1024 * 1024
