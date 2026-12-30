@@ -12,6 +12,7 @@ class StoryboardShot(BaseModel):
     episode_number: int
     scene_number: int
     characters: list[str] = Field(default_factory=list)
+    objects: list[str] = Field(default_factory=list)
     location: str = ""
     action: str = ""
     emotion: str = ""

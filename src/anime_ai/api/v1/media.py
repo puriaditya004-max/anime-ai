@@ -40,8 +40,8 @@ def approve_media_asset(asset_id: str, authorization: str | None = Header(defaul
             raise HTTPException(status_code=401, detail="Use a Bearer access token.")
         user_id = verify_access_token(token)
     asset = assert_asset_access(asset_id, user_id)
-    if asset["asset_type"] != "shot_image":
-        raise HTTPException(status_code=400, detail="Only shot images can be approved.")
+    if asset["asset_type"] not in {"shot_image", "shot_video"}:
+        raise HTTPException(status_code=400, detail="Only generated shot images and videos can be approved.")
     content = dict(asset["content"])
     content.update({
         "needs_review": False,
@@ -51,7 +51,7 @@ def approve_media_asset(asset_id: str, authorization: str | None = Header(defaul
     updated = store.update_generated_asset_content(asset_id, content)
     if updated is None:
         raise HTTPException(status_code=404, detail="Media asset not found.")
-    return {"asset_id": asset_id, "asset_type": "shot_image", "review_status": "approved"}
+    return {"asset_id": asset_id, "asset_type": asset["asset_type"], "review_status": "approved"}
 
 
 @router.get("/{asset_id}")

@@ -64,10 +64,10 @@ Fake-LLM tests cover both planner calls, both fallback logs, and duration/dialog
 | 9 | Anime Director AI | PARTIAL | src/anime_ai/ai/director/engine.py now uses both AI planners and logs rule-based fallback; tests/test_milestone2_director.py covers the AI path and both fallback cases. Wider directing behavior remains. |
 | 10 | Episode Engine | PARTIAL | src/anime_ai/ai/episode/planner.py validates positive finite scene duration and the full package now calls plan_episodes_with_ai; tests/test_milestone2_director.py uses a fake planner. Further episode planning features remain. |
 | 11 | Storyboard Engine | PARTIAL | src/anime_ai/ai/storyboard/engine.py reconciles dialogue to source scenes and balances durations into 3-10s shots; tests/test_milestone2_director.py covers AI and rule paths. Advanced shot-level director detail remains. |
-| 12 | Visual Generation Engine | PARTIAL | src/anime_ai/ai/image/engine.py; shot and character reference generation exist, but no distinct background/prop/pose/expression engines or shared style setting; no test. |
-| 13 | Motion Engine | PARTIAL | src/anime_ai/ai/motion/engine.py; sound cues are joined safely; tests/test_milestone1_bugs.py::test_motion_prompt_accepts_multiple_sound_cues. The wider motion planner remains. |
+| 12 | Visual Generation Engine | PARTIAL | src/anime_ai/ai/image/{engine,planner}.py, src/anime_ai/workers/tasks.py and core/config.py generate shot, character pose/expression reference, background and prop images under VISUAL_STYLE; refs feed shot generation and critic. tests/test_milestone5_visual_motion_critic.py covers planning, style propagation and background/prop worker generation. Provider quality and style consistency are not live-verified. |
+| 13 | Motion Engine | PARTIAL | src/anime_ai/ai/motion/{engine,planner}.py plans character action, camera and detected environment motion cues and carries the shared style into video prompts; tests/test_milestone1_bugs.py::test_motion_prompt_accepts_multiple_sound_cues and tests/test_milestone5_visual_motion_critic.py::test_motion_plan_and_prompt_include_character_camera_and_environment_motion. Motion planning is rule-based and generated video quality is not live-verified. |
 | 14 | Video Engine | PARTIAL | src/anime_ai/ai/router/media.py now retries transient provider failures with exponential backoff; every attempt counts against the job cap. tests/test_milestone4_reliability.py covers retry timing and per-attempt accounting. Video generation remains unverified live. |
-| 15 | Critic AI | PARTIAL | src/anime_ai/ai/critic/media.py and src/anime_ai/workers/tasks.py; absent characters/location are optional, and failed images require review before video/render; tests/test_milestone1_bugs.py covers scenery and gating. Full section-15 coverage remains. |
+| 15 | Critic AI | PARTIAL | src/anime_ai/ai/critic/{media,video}.py and src/anime_ai/workers/tasks.py review character identity, face, clothing, pose, action, background, objects, lighting, camera and continuity; videos are sampled with FFmpeg and each frame is reviewed. Failed final video attempts are marked needs_review and block rendering until approved. tests/test_milestone5_visual_motion_critic.py covers all checks, frame sampling, video retry, review gate and approval. Live model judgments and real generated-video FFmpeg sampling remain unverified. |
 | 16 | Audio Blueprint | PARTIAL | src/anime_ai/ai/audio/planner.py and src/anime_ai/workers/tasks.py use dialogue_speakers for planning and voice selection; tests/test_milestone1_bugs.py covers speaker mapping. SFX quality and dialogue ducking remain. |
 | 17 | Lip Sync | PARTIAL | src/anime_ai/ai/lipsync/engine.py now creates speaker-specific line tracks; tests/test_milestone1_bugs.py covers speaker mapping. Timing is still estimated and there is no mouth animation. |
 | 18 | Editor AI | PARTIAL | src/anime_ai/ai/production/plans.py, src/anime_ai/rendering/ffmpeg.py, frontend/index.html; basic timeline/concatenation only, no timeline editor or full transition/audio controls; no test. |
@@ -154,3 +154,18 @@ Actual result:
 ~~~
 
 The warnings are the same dependency/FastAPI deprecations. Tests use fake providers and temporary SQLite; no live Gemini calls were made.
+
+## Milestone 5 result
+
+M5 adds one `VISUAL_STYLE` setting across shot, character pose/expression references, backgrounds, props and motion prompts. The storyboard/image plan includes those asset types; the image worker generates and reuses background/prop references and attaches matching references to shot generation and review. Motion plans include character action, camera movement and detected weather/environment cues. The critic scores the section 15 visual items and samples three evenly spaced video frames with FFmpeg; each frame is reviewed. A video that still fails after three generations is marked `needs_review`, cannot enter a final render, and can be approved through the existing media review endpoint. World continuity context from the saved image is sent to both the motion prompt and video critic.
+
+Full-suite command: `pytest.main(["-q", "-p", "no:cacheprovider", "-c", str(repo / "pytest.ini"), str(repo / "tests")])`
+
+Actual result:
+~~~text
+........................................................................ [ 80%]
+.................                                                        [100%]
+89 passed, 3 warnings in 3.01s
+~~~
+
+The tests use fake providers and stub the FFmpeg subprocess while asserting its frame timestamps; they made no live Gemini calls. Actual generated-video FFmpeg sampling and live visual quality remain unverified.

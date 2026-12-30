@@ -16,6 +16,7 @@ class CriticScore(BaseModel):
     checks: dict[str, float]
     issues: list[str] = Field(default_factory=list)
     regeneration_prompt: str = ""
+    frame_count: int = Field(default=1, ge=0)
 
 
 def _parse_json(value: str) -> dict | None:
@@ -42,15 +43,27 @@ def critique_shot(
     *,
     references: list[tuple[bytes, str]] | None = None,
     world_context: str = "",
+    style: str = "anime film, hand-painted 2D",
 ) -> CriticScore:
     required = {
         "shot_identity": bool(shot.shot_id.strip()),
         "action": bool(shot.action.strip()),
+        "background": True,
+        "lighting": True,
+        "camera": True,
+        "continuity": True,
+        "style": bool(style.strip()),
     }
     if shot.characters:
-        required["character_reference"] = True
-    if shot.location.strip():
-        required["location"] = True
+        required.update({
+            "character_identity": True,
+            "face": True,
+            "clothing": True,
+            "pose": bool(shot.action.strip()),
+        })
+    if shot.objects:
+        required["objects"] = True
+
     missing = [name for name, ok in required.items() if not ok]
     checks = {name: 1.0 if ok else 0.0 for name, ok in required.items()}
     issues = [f"Missing required shot field: {name}" for name in missing]
@@ -58,11 +71,13 @@ def critique_shot(
 
     if image_bytes:
         prompt = (
-            "Review this image against the shot plan. Return JSON only, with numeric 0-1 fields "
-            "character_identity, clothing, pose_action, background, lighting, camera, continuity, "
-            "and an issues string array. Mark a low score when the image does not match the supplied facts. "
-            "Reference images are provided before the target image; compare identity and clothing against them. "
+            "Review the target image against the shot plan and supplied reference images. Return JSON only. "
+            "Give a numeric 0-1 score for each applicable field: character_identity, face, clothing, pose, "
+            "action, background, objects, lighting, camera, continuity, and style; also return an issues string array. "
+            "When pose is scored, judge the character's pose and composition against the planned action. "
+            "Compare face and identity with character references. Do not fail an item absent from the supplied plan. "
             "Shot plan: " + json.dumps(shot.model_dump(), ensure_ascii=False)
+            + f"\nRequired visual style: {style}."
             + (" World and prior-episode continuity context: " + world_context if world_context else "")
         )
         try:
@@ -72,29 +87,26 @@ def critique_shot(
             parsed = _parse_json(response)
             if parsed is None:
                 raise ValueError("Vision output was not valid JSON.")
-            score_fields = {
-                "pose_action": "pose_action",
-                "background": "background",
-                "lighting": "lighting",
-                "camera": "camera",
-                "continuity": "continuity",
-            }
-            if shot.characters:
-                score_fields.update({
-                    "character_identity": "character_identity",
-                    "clothing": "clothing",
-                })
-            for output_key, input_key in score_fields.items():
-                value = parsed.get(input_key)
-                checks[output_key] = max(0.0, min(1.0, float(value))) if isinstance(value, (int, float)) else 0.0
+            for name in required:
+                if name in {"shot_identity"}:
+                    continue
+                aliases = {
+                    "pose": ("pose", "pose_action"),
+                    "action": ("action", "pose_action"),
+                }
+                candidates = aliases.get(name, (name,))
+                value = next((parsed[key] for key in candidates if key in parsed), None)
+                checks[name] = max(0.0, min(1.0, float(value))) if isinstance(value, (int, float)) else 0.0
             items = parsed.get("issues", [])
-            issues.extend(str(item)[:300] for item in items[:10] if isinstance(item, str))
+            if isinstance(items, list):
+                issues.extend(str(item)[:300] for item in items[:10] if isinstance(item, str))
             visual_review_ok = True
         except (MediaGenerationError, ValueError, TypeError, AttributeError):
             checks["visual_review"] = 0.0
             issues.append("Vision review could not be completed.")
+
     score = sum(checks.values()) / max(1, len(checks))
-    passed = score >= 0.75 and not missing and visual_review_ok
+    passed = score >= 0.75 and all(value >= 0.65 for value in checks.values()) and not missing and visual_review_ok
     return CriticScore(
         shot_id=shot.shot_id,
         passed=passed,
@@ -103,6 +115,7 @@ def critique_shot(
         issues=issues,
         regeneration_prompt=(
             f"Regenerate shot {shot.shot_id}. Preserve {', '.join(shot.characters)} at "
-            f"{shot.location}; correct: {', '.join(issues) or 'low visual consistency score'}."
+            f"{shot.location}; correct: {', '.join(issues) or 'low visual consistency score'}. "
+            f"Required visual style: {style}."
         ),
     )

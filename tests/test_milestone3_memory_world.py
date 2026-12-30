@@ -79,7 +79,8 @@ def test_critic_sends_reference_images_to_visual_provider(monkeypatch):
         def understand_image(self, data, mime_type, prompt, references=None):
             calls.append((data, references, prompt))
             return json.dumps({
-                "character_identity": 0.95, "clothing": 0.9, "pose_action": 0.9,
+                "character_identity": 0.95, "face": 0.9, "clothing": 0.9,
+                "pose": 0.9, "action": 0.9, "style": 0.9,
                 "background": 0.9, "lighting": 0.9, "camera": 0.9, "continuity": 0.9,
                 "issues": [],
             })
@@ -215,7 +216,9 @@ def test_image_worker_selects_pose_reference_and_sends_world_context(monkeypatch
     ))
     monkeypatch.setattr(tasks, "read_media_asset", lambda asset_id: ({}, asset_id.encode("ascii")))
 
-    def fake_generate(current, *, references, identity_notes, prompt_override, world_context):
+    monkeypatch.setattr(tasks, "_generate_background_and_props", lambda _bible_id: [])
+
+    def fake_generate(current, *, references, identity_notes, prompt_override, world_context, style):
         requested.append({"refs": references, "identity": identity_notes, "world": world_context})
         return SimpleNamespace(data=b"generated", mime_type="image/png", provider="fake", model="fake"), "fake prompt"
 

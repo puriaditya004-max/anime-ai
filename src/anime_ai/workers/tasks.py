@@ -3,7 +3,10 @@ from pathlib import Path
 
 from anime_ai.ai.audio.engine import generate_scene_music, generate_sound_effect, synthesize_dialogue
 from anime_ai.ai.episode.planner import EpisodePlan, plan_episodes, plan_episodes_with_ai
-from anime_ai.ai.image.engine import generate_character_reference, generate_shot_image
+from anime_ai.ai.image.engine import (
+    generate_background_image, generate_character_reference, generate_prop_image,
+    generate_shot_image,
+)
 from anime_ai.ai.image.references import select_reference_labels
 from anime_ai.ai.jobs import store as job_store
 from anime_ai.ai.jobs.budget import api_call_budget
@@ -11,6 +14,7 @@ from anime_ai.ai.router import LLMError
 from anime_ai.ai.memory import store as memory_store
 from anime_ai.ai.memory.assets import read_media_asset, record_generation, save_media_asset
 from anime_ai.ai.motion.engine import generate_motion_clip
+from anime_ai.ai.critic.video import critique_video_clip
 from anime_ai.ai.production.plans import build_audio_plan, build_timeline
 from anime_ai.ai.lipsync.engine import build_lip_sync_plan
 from anime_ai.ai.story import StoryBible
@@ -69,6 +73,20 @@ def _load_image_reference(bible_id: str, shot_id: str):
     return None
 
 
+def _world_context_for_shot_image(bible_id: str, shot_id: str) -> str:
+    story = memory_store.get_story_bible(bible_id)
+    if story is None:
+        return ""
+    rows = memory_store.list_generated_assets(
+        story["project_id"], bible_id=bible_id, asset_type="shot_image",
+    )
+    for row in rows:
+        asset = memory_store.get_generated_asset(row["asset_id"])
+        if asset and asset["content"].get("shot_id") == shot_id:
+            return str(asset["content"].get("world_context", ""))
+    return ""
+
+
 def _shot_status(job_id: str | None, stage: str, shot_id: str, status: str, index: int, total: int):
     if job_id:
         job_store.update_progress(job_id, {
@@ -122,7 +140,9 @@ def _generate_character_references(bible_id: str, job_id: str | None = None):
                 if old:
                     saved_ids.append(old["asset_id"])
                 continue
-            media, prompt = generate_character_reference(bible, character.name, label)
+            media, prompt = generate_character_reference(
+                bible, character.name, label, style=settings.visual_style,
+            )
             asset = save_media_asset(
                 bible_id, "character_reference_image", media.data, media.mime_type,
                 {"character_id": character.character_id, "character_name": character.name,
@@ -141,8 +161,42 @@ def _generate_character_references(bible_id: str, job_id: str | None = None):
     )
 
 
+def _generate_background_and_props(bible_id: str):
+    bible = _load_bible(bible_id)
+    saved_ids = []
+    backgrounds = _existing_media_assets(bible_id, "background_image")
+    background_names = {item["content"].get("location_name", "").casefold() for item in backgrounds}
+    for location in bible.locations:
+        if location.name.casefold() in background_names:
+            continue
+        media, prompt = generate_background_image(location, style=settings.visual_style)
+        asset = save_media_asset(
+            bible_id, "background_image", media.data, media.mime_type,
+            {"location_name": location.name, "style": settings.visual_style,
+             "prompt": prompt, "provider": media.provider, "model": media.model},
+        )
+        record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": prompt})
+        saved_ids.append(asset["asset_id"])
+
+    props = _existing_media_assets(bible_id, "prop_reference_image")
+    prop_names = {item["content"].get("object_name", "").casefold() for item in props}
+    for item in bible.objects:
+        if item.name.casefold() in prop_names:
+            continue
+        media, prompt = generate_prop_image(item, style=settings.visual_style)
+        asset = save_media_asset(
+            bible_id, "prop_reference_image", media.data, media.mime_type,
+            {"object_name": item.name, "style": settings.visual_style,
+             "prompt": prompt, "provider": media.provider, "model": media.model},
+        )
+        record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": prompt})
+        saved_ids.append(asset["asset_id"])
+    return saved_ids
+
+
 def _generate_images(bible_id: str, storyboard: StoryboardPlan, job_id: str | None = None):
     bible = _load_bible(bible_id)
+    _generate_background_and_props(bible_id)
     profiles = {item.name.casefold(): item for item in bible.characters}
     asset_rows = memory_store.list_generated_assets(
         memory_store.get_story_bible(bible_id)["project_id"],
@@ -163,6 +217,19 @@ def _generate_images(bible_id: str, storyboard: StoryboardPlan, job_id: str | No
                 references_by_id.setdefault(character_id, {}).setdefault(label, reference)
             if name:
                 references_by_name.setdefault(name, {}).setdefault(label, reference)
+
+    backgrounds_by_location = {}
+    for asset in _existing_media_assets(bible_id, "background_image"):
+        location_name = asset["content"].get("location_name", "").casefold()
+        if location_name:
+            _row, data = read_media_asset(asset["asset_id"])
+            backgrounds_by_location.setdefault(location_name, (data, asset["content"].get("mime_type", "image/png")))
+    props_by_name = {}
+    for asset in _existing_media_assets(bible_id, "prop_reference_image"):
+        object_name = asset["content"].get("object_name", "").casefold()
+        if object_name:
+            _row, data = read_media_asset(asset["asset_id"])
+            props_by_name.setdefault(object_name, (data, asset["content"].get("mime_type", "image/png")))
 
     project_id = memory_store.get_story_bible(bible_id)["project_id"]
     world_rows = memory_store.list_generated_assets(
@@ -224,6 +291,18 @@ def _generate_images(bible_id: str, storyboard: StoryboardPlan, job_id: str | No
                 for label in labels:
                     if len(refs) < 6:
                         refs.append(available[label])
+        background = backgrounds_by_location.get(shot.location.casefold()) if shot.location else None
+        if background and len(refs) < 6:
+            refs.append(background)
+        context = " ".join([shot.action, *shot.dialogue]).casefold()
+        object_names = shot.objects or [item.name for item in bible.objects if item.name.casefold() in context]
+        for object_name in object_names:
+            prop_reference = props_by_name.get(object_name.casefold())
+            if prop_reference and len(refs) < 6:
+                refs.append(prop_reference)
+            prop = next((item for item in bible.objects if item.name.casefold() == object_name.casefold()), None)
+            if prop:
+                identity_notes.append(f"Established prop {prop.name}: {prop.description}")
         world_context = world_context_for_shot(world, shot, prior_shots)
         prompt_override = None
         last_score = None
@@ -231,10 +310,11 @@ def _generate_images(bible_id: str, storyboard: StoryboardPlan, job_id: str | No
             media, prompt = generate_shot_image(
                 shot, references=refs, identity_notes=identity_notes,
                 prompt_override=prompt_override, world_context=world_context,
+                style=settings.visual_style,
             )
             report = critique_shot(
                 shot, media.data, media.mime_type,
-                references=refs[:4], world_context=world_context,
+                references=refs, world_context=world_context, style=settings.visual_style,
             )
             if report.passed or attempt == 2:
                 asset = save_media_asset(
@@ -273,18 +353,49 @@ def _generate_videos(bible_id: str, storyboard: StoryboardPlan, job_id: str | No
     for shot_index, shot in enumerate(storyboard.shots, 1):
         _shot_status(job_id, "videos", shot.shot_id, "running", shot_index, total_shots)
         if shot.shot_id in existing_videos:
-            saved_ids.append(existing_videos[shot.shot_id]["asset_id"])
-            _shot_status(job_id, "videos", shot.shot_id, "completed", shot_index, total_shots)
+            existing = existing_videos[shot.shot_id]
+            saved_ids.append(existing["asset_id"])
+            _shot_status(
+                job_id, "videos", shot.shot_id,
+                "needs_review" if existing["content"].get("needs_review") else "completed",
+                shot_index, total_shots,
+            )
             continue
         reference = _load_image_reference(bible_id, shot.shot_id)
-        media, prompt = generate_motion_clip(shot, reference_image=reference)
+        references = [reference] if reference else []
+        world_context = _world_context_for_shot_image(bible_id, shot.shot_id)
+        correction_notes = ""
+        report = None
+        media = None
+        prompt = ""
+        for attempt in range(3):
+            media, prompt = generate_motion_clip(
+                shot, reference_image=reference, references=references,
+                style=settings.visual_style, correction_notes=correction_notes,
+                world_context=world_context,
+            )
+            report = critique_video_clip(
+                shot, media.data, media.mime_type, references=references,
+                style=settings.visual_style, world_context=world_context,
+            )
+            if report.passed or attempt == 2:
+                break
+            correction_notes = "; ".join(report.issues) or "raise every visual quality score"
+        if media is None or report is None:
+            raise RuntimeError(f"Video generation failed for shot {shot.shot_id}.")
         asset = save_media_asset(
             bible_id, "shot_video", media.data, media.mime_type,
-            {"shot_id": shot.shot_id, "prompt": prompt, "provider": media.provider, "model": media.model},
+            {"shot_id": shot.shot_id, "shot_plan": shot.model_dump(), "prompt": prompt,
+             "provider": media.provider, "model": media.model, "critic": report.model_dump(),
+             "needs_review": not report.passed,
+             "review_status": "needs_review" if not report.passed else "passed"},
         )
         record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": prompt})
         saved_ids.append(asset["asset_id"])
-        _shot_status(job_id, "videos", shot.shot_id, "completed", shot_index, total_shots)
+        _shot_status(
+            job_id, "videos", shot.shot_id,
+            "needs_review" if not report.passed else "completed", shot_index, total_shots,
+        )
     return memory_store.save_generated_asset(
         bible_id, "video_batch", {"shot_video_asset_ids": saved_ids, "count": len(saved_ids)}
     )
@@ -385,6 +496,9 @@ def _render_asset(bible_id: str, timeline_asset_id: str):
         image = images_by_shot.get(clip.shot_id)
         if image and image["content"].get("needs_review"):
             raise RuntimeError(f"Shot {clip.shot_id} needs review before final rendering.")
+        video = by_shot.get(clip.shot_id)
+        if video and video["content"].get("needs_review"):
+            raise RuntimeError(f"Video shot {clip.shot_id} needs review before final rendering.")
     for clip in timeline.video_clips:
         item = by_shot.get(clip.shot_id)
         if item:

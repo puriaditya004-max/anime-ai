@@ -15,6 +15,7 @@ from anime_ai.ai.router import LLMAdapter, LLMError
 from anime_ai.ai.storyboard.engine import StoryboardPlan, build_storyboard, build_storyboard_with_ai
 from anime_ai.ai.world.engine import build_world_bible
 from anime_ai.ai.world.schema import WorldBible
+from anime_ai.core.config import settings
 
 
 logger = logging.getLogger(__name__)
@@ -65,7 +66,7 @@ def create_director_package(
         storyboard=storyboard,
         story_graph=build_story_graph(bible),
         world_bible=build_world_bible(bible),
-        image_plan=build_image_plan(storyboard),
+        image_plan=build_image_plan(storyboard, bible=bible, style=settings.visual_style),
         motion_plan=build_motion_plan(storyboard),
         audio_plan=audio,
         lip_sync_plan=build_lip_sync_plan(bible.title, storyboard.shots),

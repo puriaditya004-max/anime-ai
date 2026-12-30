@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     music_model: str = "lyria-4"
     media_timeout_seconds: int = 300
     max_api_calls_per_run: int = 200
+    visual_style: str = "anime film, hand-painted 2D"
 
     story_chunk_chars: int = 30000
     max_upload_bytes: int = 50 * 1024 * 1024

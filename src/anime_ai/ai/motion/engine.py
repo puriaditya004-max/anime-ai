@@ -1,23 +1,30 @@
+from anime_ai.ai.motion.planner import build_motion_plan
 from anime_ai.ai.router.media import GeneratedMedia, get_media_provider
-from anime_ai.ai.storyboard.engine import StoryboardShot
+from anime_ai.ai.storyboard.engine import StoryboardPlan, StoryboardShot
 
 
-def motion_prompt(shot: StoryboardShot) -> str:
+def motion_prompt(
+    shot: StoryboardShot,
+    *,
+    style: str = "anime film, hand-painted 2D",
+    correction_notes: str = "",
+    world_context: str = "",
+) -> str:
     duration = max(3, min(15, round(shot.duration_seconds or 5)))
-    environment = []
-    context = " ".join([shot.action, *shot.sound]).casefold()
-    if "rain" in context:
-        environment.append("rain moves naturally through the frame")
-    if "wind" in context:
-        environment.append("hair, fabric, and foliage respond subtly to wind")
-    if not environment:
-        environment.append("background motion remains subtle and does not alter story facts")
+    plan = build_motion_plan(StoryboardPlan(story_title="", shots=[shot])).shots[0]
+    character = "; ".join(plan.character_motion) or "no character motion is planned"
+    environment = "; ".join(plan.environment_motion) or (
+        "background motion remains subtle and does not alter story facts"
+    )
+    correction = f" Correct these review notes: {correction_notes}." if correction_notes else ""
+    continuity = f" World continuity: {world_context}." if world_context else ""
     return (
-        f"Animate this anime shot for {duration} seconds. Action: {shot.action}. "
-        f"Characters: {', '.join(shot.characters)}. Emotion: {shot.emotion}. "
-        f"Camera motion: {shot.camera or 'steady cinematic framing'}. "
-        f"Environment: {'; '.join(environment)}. Preserve reference character identity, "
-        "clothing, props, location, and composition. Create no dialogue or extra characters."
+        f"Animate this original anime shot for {duration} seconds. Action: {shot.action}. "
+        f"Character motion: {character}. Emotion: {shot.emotion or 'as planned'}. "
+        f"Camera motion: {plan.camera_motion or 'steady cinematic framing'}. "
+        f"Environment motion: {environment}. Visual style: {style}. "
+        "Preserve reference character identity, clothing, props, location, and composition. "
+        f"Create no dialogue or extra characters.{continuity}{correction}"
     )
 
 
@@ -25,8 +32,16 @@ def generate_motion_clip(
     shot: StoryboardShot,
     *,
     reference_image: tuple[bytes, str] | None = None,
+    references: list[tuple[bytes, str]] | None = None,
+    style: str = "anime film, hand-painted 2D",
+    correction_notes: str = "",
+    world_context: str = "",
 ) -> tuple[GeneratedMedia, str]:
-    refs = [reference_image] if reference_image else []
-    prompt = motion_prompt(shot)
-    duration = round(shot.duration_seconds or 5)
+    refs = list(references or [])
+    if reference_image and reference_image not in refs:
+        refs.insert(0, reference_image)
+    prompt = motion_prompt(
+        shot, style=style, correction_notes=correction_notes, world_context=world_context,
+    )
+    duration = max(3, min(15, round(shot.duration_seconds or 5)))
     return get_media_provider().generate_video(prompt, duration, refs), prompt

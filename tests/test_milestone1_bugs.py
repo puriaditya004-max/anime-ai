@@ -34,7 +34,7 @@ def shot(**overrides):
 def test_motion_prompt_accepts_multiple_sound_cues():
     result = motion_prompt(shot(sound=["rain", "wind"]))
     assert "rain moves naturally" in result
-    assert "respond subtly to wind" in result
+    assert "respond to the wind" in result
 
 
 def test_45_second_scene_is_split_to_supported_video_durations():
@@ -117,7 +117,7 @@ def test_critic_allows_scenery_without_character_or_location():
 def test_three_failed_image_reviews_mark_asset_for_review(monkeypatch):
     storyboard_shot = shot()
     storyboard = StoryboardPlan(story_title="The Blade of Kage", shots=[storyboard_shot])
-    bible = SimpleNamespace(characters=[])
+    bible = SimpleNamespace(characters=[], locations=[], objects=[])
     calls = []
     saved = []
     monkeypatch.setattr(tasks, "_load_bible", lambda _bible_id: bible)
