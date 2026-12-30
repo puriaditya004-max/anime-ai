@@ -39,6 +39,9 @@ def critique_shot(
     shot: StoryboardShot,
     image_bytes: bytes | None = None,
     mime_type: str = "image/png",
+    *,
+    references: list[tuple[bytes, str]] | None = None,
+    world_context: str = "",
 ) -> CriticScore:
     required = {
         "shot_identity": bool(shot.shot_id.strip()),
@@ -58,10 +61,14 @@ def critique_shot(
             "Review this image against the shot plan. Return JSON only, with numeric 0-1 fields "
             "character_identity, clothing, pose_action, background, lighting, camera, continuity, "
             "and an issues string array. Mark a low score when the image does not match the supplied facts. "
+            "Reference images are provided before the target image; compare identity and clothing against them. "
             "Shot plan: " + json.dumps(shot.model_dump(), ensure_ascii=False)
+            + (" World and prior-episode continuity context: " + world_context if world_context else "")
         )
         try:
-            response = get_media_provider().understand_image(image_bytes, mime_type, prompt)
+            response = get_media_provider().understand_image(
+                image_bytes, mime_type, prompt, references=references,
+            )
             parsed = _parse_json(response)
             if parsed is None:
                 raise ValueError("Vision output was not valid JSON.")

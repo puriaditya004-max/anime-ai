@@ -13,6 +13,7 @@ class ReferencePrompt(BaseModel):
 
 
 class CharacterReferencePack(BaseModel):
+    character_id: str
     character_name: str
     aliases: list[str]
     role: str
@@ -79,6 +80,7 @@ def build_reference_pack(bible: StoryBible, character_name: str) -> CharacterRef
     if character.appearance.strip():
         rules.append(f"Preserve the stated appearance: {character.appearance.strip()}")
     return CharacterReferencePack(
+        character_id=character.character_id,
         character_name=character.name,
         aliases=character.aliases,
         role=character.role,

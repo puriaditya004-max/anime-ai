@@ -1,4 +1,5 @@
 import json
+import math
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +42,12 @@ def _connect():
         );
         CREATE INDEX IF NOT EXISTS ix_story_entities_project_type_name
             ON story_entities(project_id, entity_type, name);
+        CREATE TABLE IF NOT EXISTS memory_vectors (
+            entity_id TEXT PRIMARY KEY REFERENCES story_entities(entity_id) ON DELETE CASCADE,
+            model TEXT NOT NULL,
+            vector_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS generated_assets (
             asset_id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
@@ -205,6 +212,30 @@ def list_project_memory(project_id: str, entity_type: str | None = None) -> list
         }
         for row in rows
     ]
+
+
+def get_memory_vector(entity_id: str, model: str) -> list[float] | None:
+    with _connect() as db:
+        row = db.execute(
+            "SELECT vector_json FROM memory_vectors WHERE entity_id = ? AND model = ?",
+            (entity_id, model),
+        ).fetchone()
+    return json.loads(row["vector_json"]) if row else None
+
+
+def save_memory_vector(entity_id: str, model: str, vector: list[float]) -> None:
+    if not vector or any(not isinstance(value, (int, float)) or not math.isfinite(value) for value in vector):
+        raise ValueError("Memory vectors must contain numeric values.")
+    with _connect() as db:
+        db.execute(
+            """INSERT INTO memory_vectors(entity_id, model, vector_json, updated_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(entity_id) DO UPDATE SET
+                   model = excluded.model,
+                   vector_json = excluded.vector_json,
+                   updated_at = excluded.updated_at""",
+            (entity_id, model, json.dumps(vector), datetime.now(timezone.utc).isoformat()),
+        )
 
 
 def save_generated_asset(bible_id: str, asset_type: str, content: dict) -> dict:

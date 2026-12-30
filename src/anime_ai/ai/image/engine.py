@@ -19,9 +19,10 @@ def shot_image_prompt(
     style: str = "anime",
     identity_notes: list[str] | None = None,
     prompt_override: str | None = None,
+    world_context: str = "",
 ) -> str:
     if prompt_override:
-        return prompt_override
+        return prompt_override + (f" World continuity context: {world_context}" if world_context else "")
     details = [
         f"Action: {shot.action}",
         f"Emotion: {shot.emotion}" if shot.emotion else "",
@@ -32,10 +33,11 @@ def shot_image_prompt(
     ]
     cast = ", ".join(shot.characters) or "no visible character specified"
     identities = " ".join(identity_notes or [])
+    world = f"World continuity context: {world_context}. " if world_context else ""
     return (
         "Create one original anime production frame for this shot. Keep character identity "
         "consistent with supplied reference images and known identity notes. Do not add plot facts or text. "
-        f"Characters: {cast}. Character identity notes: {identities}. "
+        f"Characters: {cast}. Character identity notes: {identities}. {world}"
         + " ".join(value for value in details if value)
     )
 
@@ -47,8 +49,9 @@ def generate_shot_image(
     style: str = "anime",
     identity_notes: list[str] | None = None,
     prompt_override: str | None = None,
+    world_context: str = "",
 ) -> tuple[GeneratedMedia, str]:
-    prompt = shot_image_prompt(shot, style, identity_notes, prompt_override)
+    prompt = shot_image_prompt(shot, style, identity_notes, prompt_override, world_context)
     return get_media_provider().generate_image(prompt, references), prompt
 
 

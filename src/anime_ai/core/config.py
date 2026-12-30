@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
     gemini_api_base: str = "https://generativelanguage.googleapis.com/v1beta"
+    gemini_embedding_model: str = "gemini-embedding-2"
+    memory_vector_enabled: bool = False
     image_model: str = "gemini-nano-banana-3"
     video_model: str = "gemini-omni-1.2-flash"
     voice_model: str = "gemini-3.8-flash-tts"

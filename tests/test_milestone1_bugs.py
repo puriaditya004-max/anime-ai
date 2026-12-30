@@ -128,7 +128,7 @@ def test_three_failed_image_reviews_mark_asset_for_review(monkeypatch):
             data=b"fake-image", mime_type="image/png", provider="fake", model="fake-model"
         ), "fake prompt"
     ))
-    monkeypatch.setattr(tasks, "critique_shot", lambda current, *_args: CriticScore(
+    monkeypatch.setattr(tasks, "critique_shot", lambda current, *_args, **_kwargs: CriticScore(
         shot_id=current.shot_id, passed=False, score=0.2,
         checks={"background": 0.2}, issues=["background mismatch"],
     ))

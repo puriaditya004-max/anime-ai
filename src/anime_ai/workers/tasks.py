@@ -4,6 +4,7 @@ from anime_ai.ai.audio.engine import generate_scene_music, generate_sound_effect
 from anime_ai.ai.director import create_director_package
 from anime_ai.ai.episode.planner import plan_episodes_with_ai
 from anime_ai.ai.image.engine import generate_character_reference, generate_shot_image
+from anime_ai.ai.image.references import select_reference_labels
 from anime_ai.ai.jobs import store as job_store
 from anime_ai.ai.memory import store as memory_store
 from anime_ai.ai.memory.assets import read_media_asset, record_generation, save_media_asset
@@ -12,6 +13,8 @@ from anime_ai.ai.production.plans import build_audio_plan, build_timeline
 from anime_ai.ai.story import StoryBible
 from anime_ai.ai.storyboard.engine import StoryboardPlan, build_storyboard, build_storyboard_with_ai, dialogue_speaker
 from anime_ai.ai.critic.media import critique_shot
+from anime_ai.ai.world.engine import world_context_for_shot
+from anime_ai.ai.world.schema import WorldBible, world_from_story
 from anime_ai.core.config import settings
 from anime_ai.rendering.ffmpeg import render_timeline
 from anime_ai.workers.celery_app import celery_app
@@ -55,7 +58,8 @@ def _generate_character_references(bible_id: str):
             media, prompt = generate_character_reference(bible, character.name, label)
             asset = save_media_asset(
                 bible_id, "character_reference_image", media.data, media.mime_type,
-                {"character_name": character.name, "view": label, "prompt": prompt,
+                {"character_id": character.character_id, "character_name": character.name,
+                 "view": label, "prompt": prompt,
                  "provider": media.provider, "model": media.model},
             )
             record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": prompt})
@@ -72,14 +76,51 @@ def _generate_images(bible_id: str, storyboard: StoryboardPlan):
         memory_store.get_story_bible(bible_id)["project_id"],
         bible_id=bible_id, asset_type="character_reference_image",
     )
-    references_by_character = {}
+    references_by_id = {}
+    references_by_name = {}
     for row in asset_rows:
         asset = memory_store.get_generated_asset(row["asset_id"])
         if asset:
-            name = asset["content"].get("character_name", "").casefold()
-            if name and name not in references_by_character:
-                _asset, data = read_media_asset(row["asset_id"])
-                references_by_character[name] = (data, asset["content"].get("mime_type", "image/png"))
+            content = asset["content"]
+            name = content.get("character_name", "").casefold()
+            character_id = content.get("character_id", "")
+            label = content.get("view", "front")
+            _asset, data = read_media_asset(row["asset_id"])
+            reference = (data, content.get("mime_type", "image/png"))
+            if character_id:
+                references_by_id.setdefault(character_id, {}).setdefault(label, reference)
+            if name:
+                references_by_name.setdefault(name, {}).setdefault(label, reference)
+
+    project_id = memory_store.get_story_bible(bible_id)["project_id"]
+    world_rows = memory_store.list_generated_assets(
+        project_id, bible_id=bible_id, asset_type="world_bible",
+    )
+    world = None
+    if world_rows:
+        world_asset = memory_store.get_generated_asset(world_rows[0]["asset_id"])
+        if world_asset:
+            world = WorldBible.model_validate(world_asset["content"])
+    if world is None:
+        world = (
+            world_from_story(bible)
+            if all(hasattr(bible, field) for field in ("world_rules", "locations", "objects", "events"))
+            else WorldBible(title=storyboard.story_title, setting="")
+        )
+
+    current_ids = {shot.shot_id for shot in storyboard.shots}
+    prior_shots = []
+    prior_rows = memory_store.list_generated_assets(
+        project_id, bible_id=bible_id, asset_type="shot_image",
+    )
+    for row in prior_rows:
+        asset = memory_store.get_generated_asset(row["asset_id"])
+        shot_data = asset["content"].get("shot_plan") if asset else None
+        if shot_data and shot_data.get("shot_id") not in current_ids:
+            prior_shots.append(shot_data)
+    prior_shots.sort(key=lambda item: (
+        item.get("episode_number", 0), item.get("scene_number", 0), item.get("shot_id", ""),
+    ))
     saved_ids = []
     for shot in storyboard.shots:
         refs = []
@@ -87,23 +128,31 @@ def _generate_images(bible_id: str, storyboard: StoryboardPlan):
         for name in shot.characters:
             character = profiles.get(name.casefold())
             if character:
-                if character.appearance:
-                    identity_notes.append(f"{character.name}: {character.appearance}")
-                reference = references_by_character.get(character.name.casefold())
-                if reference and len(refs) < 6:
-                    refs.append(reference)
+                identity_notes.append(
+                    f"{character.name} ({character.character_id}): {character.appearance or character.description}"
+                )
+                available = references_by_id.get(character.character_id) or references_by_name.get(character.name.casefold(), {})
+                labels = select_reference_labels(shot, list(available), limit=2)
+                for label in labels:
+                    if len(refs) < 6:
+                        refs.append(available[label])
+        world_context = world_context_for_shot(world, shot, prior_shots)
         prompt_override = None
         last_score = None
         for attempt in range(3):
             media, prompt = generate_shot_image(
                 shot, references=refs, identity_notes=identity_notes,
-                prompt_override=prompt_override,
+                prompt_override=prompt_override, world_context=world_context,
             )
-            report = critique_shot(shot, media.data, media.mime_type)
+            report = critique_shot(
+                shot, media.data, media.mime_type,
+                references=refs[:4], world_context=world_context,
+            )
             if report.passed or attempt == 2:
                 asset = save_media_asset(
                     bible_id, "shot_image", media.data, media.mime_type,
-                    {"shot_id": shot.shot_id, "prompt": prompt, "provider": media.provider,
+                    {"shot_id": shot.shot_id, "shot_plan": shot.model_dump(),
+                     "world_context": world_context, "prompt": prompt, "provider": media.provider,
                      "model": media.model, "critic": report.model_dump(),
                      "needs_review": not report.passed,
                      "review_status": "needs_review" if not report.passed else "passed"},

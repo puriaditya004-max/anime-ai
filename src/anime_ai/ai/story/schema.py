@@ -1,8 +1,11 @@
-from pydantic import BaseModel, Field
+from uuid import NAMESPACE_URL, uuid5
+
+from pydantic import BaseModel, Field, model_validator
 
 
 class Character(BaseModel):
     name: str
+    character_id: str = ""
     aliases: list[str] = Field(default_factory=list)
     role: str = ""
     description: str = ""
@@ -89,6 +92,18 @@ class StoryBible(BaseModel):
     conflicts: list[Conflict] = Field(default_factory=list)
     story_arcs: list[StoryArc] = Field(default_factory=list)
     world_rules: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def assign_stable_character_ids(self):
+        title = " ".join(self.title.casefold().split())
+        for character in self.characters:
+            if not character.character_id.strip():
+                name = " ".join(character.name.casefold().split())
+                character.character_id = uuid5(
+                    NAMESPACE_URL,
+                    f"story-to-anime:{title}:character:{name}",
+                ).hex
+        return self
 
 
 class StoryOverview(BaseModel):

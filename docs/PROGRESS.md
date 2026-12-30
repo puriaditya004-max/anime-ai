@@ -56,11 +56,11 @@ Fake-LLM tests cover both planner calls, both fallback logs, and duration/dialog
 | 1 | Product Vision | PARTIAL | README.md, src/anime_ai/workers/tasks.py; no end-to-end test. |
 | 2 | Master Architecture | PARTIAL | src/anime_ai/api/v1/router.py, src/anime_ai/workers/celery_app.py; no integration test across stages. |
 | 3 | Input Layer | PARTIAL | src/anime_ai/ai/input/{detector,extractors,pipeline,vision}.py, src/anime_ai/api/v1/story.py; tests/test_input.py covers TXT, DOCX, unknown type and one upload. Scanned PDF, image understanding and manga sequencing have no test. |
-| 4 | Story Brain | PARTIAL | src/anime_ai/ai/story/{schema,parser,merge}.py; tests/test_story.py and tests/test_milestone1_bugs.py cover parsing and the duplicate-warning case; broader blueprint work remains. |
+| 4 | Story Brain | PARTIAL | src/anime_ai/ai/story/{schema,parser,merge}.py assigns deterministic character IDs from story title and canonical name; tests/test_milestone3_memory_world.py covers stable IDs and preserves supplied IDs. Broader story-brain requirements remain. |
 | 5 | Story Graph | PARTIAL | src/anime_ai/ai/story/graph.py, src/anime_ai/api/v1/story.py; no graph test. |
-| 6 | World Memory | PARTIAL | src/anime_ai/ai/world/{schema,engine}.py, src/anime_ai/api/v1/world.py; world data is derived from a Story Bible, not yet used in generation/continuity; no test. |
-| 7 | Character Engine | PARTIAL | src/anime_ai/ai/character/engine.py, src/anime_ai/ai/image/engine.py; name-based profiles/reference packs, no stable character ID; no test. |
-| 8 | Character Consistency Engine | PARTIAL | src/anime_ai/ai/image/engine.py, src/anime_ai/ai/critic/media.py, src/anime_ai/workers/tasks.py; failed images are marked needs_review and blocked from video/render until approval; tests/test_milestone1_bugs.py covers retries and render gating. Reference selection and the rest of the blueprint remain. |
+| 6 | World Memory | PARTIAL | src/anime_ai/ai/world/engine.py and src/anime_ai/workers/tasks.py add world/location/rule context and prior saved-shot continuity to image prompts and critic review; tests/test_milestone3_memory_world.py covers prompt context and worker flow. Broader cross-episode world checks remain. |
+| 7 | Character Engine | PARTIAL | src/anime_ai/ai/story/schema.py and src/anime_ai/ai/character/engine.py assign stable character IDs and place them in reference packs; tests/test_milestone3_memory_world.py covers both. Reference generation still depends on the configured image provider. |
+| 8 | Character Consistency Engine | PARTIAL | src/anime_ai/ai/image/references.py and src/anime_ai/workers/tasks.py select pose/emotion references by shot; src/anime_ai/ai/critic/media.py compares generated images with up to four references. tests/test_milestone3_memory_world.py covers selection and critic forwarding; remaining section-8 features are incomplete. |
 | 9 | Anime Director AI | PARTIAL | src/anime_ai/ai/director/engine.py now uses both AI planners and logs rule-based fallback; tests/test_milestone2_director.py covers the AI path and both fallback cases. Wider directing behavior remains. |
 | 10 | Episode Engine | PARTIAL | src/anime_ai/ai/episode/planner.py validates positive finite scene duration and the full package now calls plan_episodes_with_ai; tests/test_milestone2_director.py uses a fake planner. Further episode planning features remain. |
 | 11 | Storyboard Engine | PARTIAL | src/anime_ai/ai/storyboard/engine.py reconciles dialogue to source scenes and balances durations into 3-10s shots; tests/test_milestone2_director.py covers AI and rule paths. Advanced shot-level director detail remains. |
@@ -72,7 +72,7 @@ Fake-LLM tests cover both planner calls, both fallback logs, and duration/dialog
 | 17 | Lip Sync | PARTIAL | src/anime_ai/ai/lipsync/engine.py now creates speaker-specific line tracks; tests/test_milestone1_bugs.py covers speaker mapping. Timing is still estimated and there is no mouth animation. |
 | 18 | Editor AI | PARTIAL | src/anime_ai/ai/production/plans.py, src/anime_ai/rendering/ffmpeg.py, frontend/index.html; basic timeline/concatenation only, no timeline editor or full transition/audio controls; no test. |
 | 19 | Final Render | PARTIAL | src/anime_ai/workers/tasks.py blocks final render while a shot image needs review; tests/test_milestone1_bugs.py covers the gate. FFmpeg output was not rendered or ffprobed in M1; opening/ending fields remain unused. |
-| 20 | Memory Architecture | PARTIAL | src/anime_ai/ai/memory/{store,context,retrieval,assets}.py; SQLite, short-term context and keyword search exist; no vector retrieval; no tests for the new memory paths. |
+| 20 | Memory Architecture | PARTIAL | src/anime_ai/ai/memory/{store,context,retrieval,assets}.py adds a retriever/embedding interface, persistent SQLite vectors and cosine retrieval; keyword search remains fallback. Vector mode is opt-in with MEMORY_VECTOR_ENABLED=true and a Gemini key. tests/test_milestone3_memory_world.py covers fake embeddings and SQLite cache. |
 | 21 | Model Architecture | PARTIAL | src/anime_ai/ai/router/{model_router,media}.py, src/anime_ai/models/registry.py; interfaces exist, but only Gemini is an implemented provider and registry entries do not drive routing; tests/test_llm.py covers only fake text adapter behavior. |
 | 22 | Training System | BLOCKED | src/anime_ai/training/{datasets,evaluation}.py, src/anime_ai/api/v1/training.py; cleaning/evaluation/registry scaffolding exists, but no annotation or fine-tuning runner. Training needs user data and GPU resources. |
 | 23 | Database Blueprint | PARTIAL | src/anime_ai/ai/memory/store.py, src/anime_ai/services/identity.py, migrations/001_core_schema.sql; runtime is SQLite and does not persist the full episode/scene/shot relational model; no DB adapter test. |
@@ -94,8 +94,8 @@ Fake-LLM tests cover both planner calls, both fallback logs, and duration/dialog
 5. **RESOLVED: failed image review gate.** The third failed image is marked needs_review; video generation and final rendering reject it until approval, and POST /api/v1/media/{asset_id}/approve persists approval; tests/test_milestone1_bugs.py covers retry metadata, render blocking, API approval and store persistence.
 6. **RESOLVED: duplicate warning case.** check_bible() now emits a lowercase duplicate warning; tests/test_story.py::test_check_bible_flags_unknown_names_and_duplicates passes.
 7. **RESOLVED in M2: full pipeline planner path.** create_director_package() calls the AI episode and storyboard planners; each rule-based fallback emits a warning. Tests/test_milestone2_director.py covers the success path and both fallbacks.
-8. **Reference images are not selected by shot pose/emotion.** The worker stores only the first character reference found, despite generating multiple views. Evidence: src/anime_ai/workers/tasks.py. No test.
-9. **World context is not fed into shot prompts or continuity.** World Bible is derivable/savable, but image prompting and continuity checks operate without it. Evidence: src/anime_ai/ai/world/engine.py, src/anime_ai/ai/image/engine.py, src/anime_ai/ai/critic/continuity.py. No test.
+8. **RESOLVED in M3: reference selection by shot pose/emotion.** References are keyed by stable character ID, selected by pose/emotion and supplied to both image generation and the critic. Evidence: src/anime_ai/ai/image/references.py and src/anime_ai/workers/tasks.py; tests/test_milestone3_memory_world.py covers selection and worker forwarding.
+9. **RESOLVED in M3: world context in image generation and review.** The world bible, matching location, rules and earlier saved shot summaries are passed into image prompts and critic review. Evidence: src/anime_ai/ai/world/engine.py, src/anime_ai/ai/image/engine.py and src/anime_ai/ai/critic/media.py; tests/test_milestone3_memory_world.py covers world and prior-shot context.
 10. **Audio timeline fidelity is incomplete.** AudioClip.gain is not applied, generated music duration is only prompt text (Lyria 4's documented range is about 45s-5m), and no dialogue ducking exists. Evidence: src/anime_ai/ai/audio/engine.py, src/anime_ai/ai/production/plans.py, src/anime_ai/rendering/ffmpeg.py. No audio/render tests.
 11. **Opening/ending and measured render properties are not verified.** Timeline fields exist but render_timeline() ignores opening_path/ending_path; no ffprobe assertion checks duration, resolution, fps, or audio stream. Evidence: src/anime_ai/ai/production/plans.py, src/anime_ai/rendering/ffmpeg.py. No render test.
 12. **Pipeline resume/idempotency and cost controls are absent.** Re-running generation can regenerate existing assets; jobs have only coarse status and media calls have no run-level cap/backoff. Evidence: src/anime_ai/workers/tasks.py, src/anime_ai/ai/jobs/store.py, src/anime_ai/ai/router/media.py. No worker tests.
@@ -125,3 +125,17 @@ M1 was locally committed as 68d567a. The user later directed work through M6, so
 ## Milestone 2 exit
 
 M2 is tested and committed locally. Continue with M3 under the user's request to complete through M6.
+
+## Milestone 3 result
+
+M3 is implemented and locally tested. Character IDs are deterministic and persisted in Story Bible/reference metadata. Reference selection is based on shot action/emotion, and the selected references are passed to the visual critic. World setting, matching location details, rules and prior saved shots are included in image and critic prompts. Vector retrieval is available through provider/retriever interfaces, caches document vectors in SQLite, and falls back to keyword search when disabled or unavailable.
+
+Full-suite command: `pytest.main(["-q", "-p", "no:cacheprovider", "-c", str(repo / "pytest.ini"), str(repo / "tests")])`
+
+Actual result:
+~~~text
+.................................................................        [100%]
+65 passed, 3 warnings in 2.68s
+~~~
+
+The warnings are the same dependency/FastAPI deprecations. The new tests use fake providers; no Gemini embedding, image, or other live provider request was made. Gemini embedding model ID `gemini-embedding-2`, REST `embedContent` request shape, task-prefix guidance, recommended output dimensions and the 8,192-token input limit were checked against Google's current [official embeddings documentation](https://ai.google.dev/gemini-api/docs/embeddings). Vector mode remains opt-in (`MEMORY_VECTOR_ENABLED=false` by default), so ordinary memory searches keep keyword behavior until configured.

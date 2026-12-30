@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -30,7 +31,50 @@ class MediaProvider(Protocol):
     def generate_video(self, prompt: str, duration_seconds: int, references: list[tuple[bytes, str]] | None = None) -> GeneratedMedia: ...
     def synthesize_voice(self, text: str, voice: str, style: str = "") -> GeneratedMedia: ...
     def generate_music(self, prompt: str, duration_seconds: int | None = None) -> GeneratedMedia: ...
-    def understand_image(self, data: bytes, mime_type: str, prompt: str) -> str: ...
+    def understand_image(
+        self, data: bytes, mime_type: str, prompt: str,
+        references: list[tuple[bytes, str]] | None = None,
+    ) -> str: ...
+
+
+class GeminiEmbeddingProvider:
+    """Gemini text embedding adapter using the documented embedContent REST API."""
+
+    def __init__(self, api_key: str, model: str = "gemini-embedding-2", timeout: int = 30):
+        if not api_key:
+            raise MediaGenerationError("GEMINI_API_KEY is required for vector memory search.")
+        self.api_key = api_key
+        self.model = model.removeprefix("models/")
+        self.timeout = timeout
+
+    def embed(self, text: str, *, task: str) -> list[float]:
+        if task not in {"query", "document"}:
+            raise ValueError("Embedding task must be query or document.")
+        body = {
+            "model": f"models/{self.model}",
+            "content": {"parts": [{"text": text}]},
+        }
+        request = urllib.request.Request(
+            f"{settings.gemini_api_base.rstrip('/')}/models/{self.model}:embedContent",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise MediaGenerationError(f"Gemini embedding request failed with HTTP {exc.code}.") from None
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            raise MediaGenerationError(f"Gemini embedding request failed: {type(exc).__name__}.") from None
+        try:
+            vector = payload["embeddings"][0]["values"]
+            values = [float(value) for value in vector]
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise MediaGenerationError("Gemini returned an invalid embedding response.") from None
+        if not values or any(not math.isfinite(value) for value in values):
+            raise MediaGenerationError("Gemini returned an invalid embedding vector.")
+        return values
 
 
 class GeminiInteractionsProvider:
@@ -167,13 +211,23 @@ class GeminiInteractionsProvider:
         payload = self._call(settings.music_model, safe_prompt, response_format={"type": "audio"})
         return self._media(payload, "audio", settings.music_model)
 
-    def understand_image(self, data: bytes, mime_type: str, prompt: str) -> str:
+    def understand_image(
+        self, data: bytes, mime_type: str, prompt: str,
+        references: list[tuple[bytes, str]] | None = None,
+    ) -> str:
+        parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        for reference, reference_mime in (references or [])[:4]:
+            parts.append({
+                "type": "image", "mime_type": reference_mime,
+                "data": base64.b64encode(reference).decode("ascii"),
+            })
+        parts.append({
+            "type": "image", "mime_type": mime_type,
+            "data": base64.b64encode(data).decode("ascii"),
+        })
         payload = self._call(
             settings.gemini_model,
-            [
-                {"type": "image", "mime_type": mime_type, "data": base64.b64encode(data).decode("ascii")},
-                {"type": "text", "text": prompt},
-            ],
+            parts,
         )
         return self._text(payload)
 
