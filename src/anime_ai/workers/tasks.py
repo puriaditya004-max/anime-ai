@@ -1,7 +1,9 @@
 import logging
 from pathlib import Path
 
-from anime_ai.ai.audio.engine import generate_scene_music, generate_sound_effect, synthesize_dialogue
+from anime_ai.ai.audio.engine import (
+    generate_scene_music, generate_sound_effect, measure_audio_duration, synthesize_dialogue,
+)
 from anime_ai.ai.episode.planner import EpisodePlan, plan_episodes, plan_episodes_with_ai
 from anime_ai.ai.image.engine import (
     generate_background_image, generate_character_reference, generate_prop_image,
@@ -409,6 +411,7 @@ def _generate_audio(bible_id: str, storyboard: StoryboardPlan, job_id: str | Non
         asset_type: _existing_media_assets(bible_id, asset_type)
         for asset_type in ("dialogue_audio", "music_audio", "sfx_audio")
     }
+    dialogue_durations = []
     total_shots = len(storyboard.shots)
     for shot_index, shot in enumerate(storyboard.shots, 1):
         _shot_status(job_id, "audio", shot.shot_id, "running", shot_index, total_shots)
@@ -418,18 +421,35 @@ def _generate_audio(bible_id: str, storyboard: StoryboardPlan, job_id: str | Non
                 item["content"].get("shot_id") == shot.shot_id
                 and item["content"].get("character", "").casefold() == character.casefold()
                 and item["content"].get("dialogue") == line
+                and item["content"].get("line_index", index) == index
             )), None)
             if old:
                 saved_ids.append(old["asset_id"])
+                duration = _audio_duration_for_asset(old)
+                if duration is not None:
+                    dialogue_durations.append({
+                        "shot_id": shot.shot_id, "line_index": index,
+                        "character": character, "dialogue": line,
+                        "duration_seconds": duration,
+                    })
                 continue
             voice = voice_by_name.get(character.casefold(), "Kore")
             media, prompt = synthesize_dialogue(shot.model_copy(update={"dialogue": [line]}), voice)
+            duration = measure_audio_duration(media.data, media.mime_type)
             asset = save_media_asset(
                 bible_id, "dialogue_audio", media.data, media.mime_type,
-                {"shot_id": shot.shot_id, "character": character, "dialogue": line, "prompt": prompt, "provider": media.provider, "model": media.model},
+                {"shot_id": shot.shot_id, "line_index": index, "character": character,
+                 "voice": voice, "dialogue": line, "duration_seconds": duration,
+                 "timing_source": "measured_audio", "prompt": prompt,
+                 "provider": media.provider, "model": media.model},
             )
             record_generation(asset["asset_id"], {"provider": media.provider, "model": media.model, "prompt": prompt})
             saved_ids.append(asset["asset_id"])
+            dialogue_durations.append({
+                "shot_id": shot.shot_id, "line_index": index,
+                "character": character, "dialogue": line,
+                "duration_seconds": duration,
+            })
         if shot.emotion:
             old = next((item for item in existing_by_type["music_audio"] if item["content"].get("shot_id") == shot.shot_id), None)
             if old:
@@ -458,8 +478,25 @@ def _generate_audio(bible_id: str, storyboard: StoryboardPlan, job_id: str | Non
                 saved_ids.append(asset["asset_id"])
         _shot_status(job_id, "audio", shot.shot_id, "completed", shot_index, total_shots)
     return memory_store.save_generated_asset(
-        bible_id, "audio_batch", {"audio_asset_ids": saved_ids, "count": len(saved_ids)}
+        bible_id, "audio_batch", {
+            "audio_asset_ids": saved_ids, "count": len(saved_ids),
+            "dialogue_durations": dialogue_durations,
+        }
     )
+
+
+def _audio_duration_for_asset(asset: dict) -> float | None:
+    content = asset.get("content", {})
+    cached = content.get("duration_seconds")
+    if isinstance(cached, (int, float)) and cached > 0:
+        return float(cached)
+    if not content.get("file_path"):
+        return None
+    _row, data = read_media_asset(asset["asset_id"])
+    duration = measure_audio_duration(data, content.get("mime_type", "audio/wav"))
+    content.update({"duration_seconds": duration, "timing_source": "measured_audio"})
+    memory_store.update_generated_asset_content(asset["asset_id"], content)
+    return duration
 
 
 def _render_asset(bible_id: str, timeline_asset_id: str):
@@ -717,24 +754,43 @@ def run_production_pipeline(job_id: str, bible_id: str):
                 audio_batch = _generate_audio(bible_id, storyboard, job_id)
                 _progress(job_id, "audio", 5, total_steps)
 
+                timing_rows = audio_batch.get("content", {}).get("dialogue_durations", [])
+                dialogue_durations = {
+                    (item["shot_id"], int(item["line_index"])): float(item["duration_seconds"])
+                    for item in timing_rows
+                    if item.get("shot_id") and item.get("line_index") is not None
+                    and item.get("duration_seconds")
+                }
+                bible = _load_bible(bible_id)
+                voice_profiles = {
+                    character.name.casefold(): character.voice_profile or "Kore"
+                    for character in bible.characters
+                }
                 lip_sync = _latest_generated_asset(bible_id, "lip_sync_plan")
-                if lip_sync is None:
-                    lip_sync_plan = build_lip_sync_plan(storyboard.story_title, storyboard.shots)
+                lip_sync_plan = build_lip_sync_plan(
+                    storyboard.story_title, storyboard.shots,
+                    audio_durations=dialogue_durations,
+                )
+                if lip_sync is None or lip_sync["content"] != lip_sync_plan.model_dump():
                     lip_sync = memory_store.save_generated_asset(
                         bible_id, "lip_sync_plan", lip_sync_plan.model_dump(),
                     )
                 _progress(job_id, "lip_sync", 6, total_steps)
 
+                audio_plan = build_audio_plan(
+                    storyboard, dialogue_durations=dialogue_durations,
+                    voices=voice_profiles,
+                )
                 timeline_asset = _latest_generated_asset(bible_id, "timeline_manifest")
                 if timeline_asset:
                     from anime_ai.ai.production.plans import EditTimeline
                     timeline = EditTimeline.model_validate(timeline_asset["content"])
                     existing_ids = [clip.shot_id for clip in timeline.video_clips]
                     expected_ids = [shot.shot_id for shot in storyboard.shots]
-                    if existing_ids != expected_ids:
+                    existing_audio = timeline.audio_plan.model_dump() if timeline.audio_plan else None
+                    if existing_ids != expected_ids or existing_audio != audio_plan.model_dump():
                         timeline_asset = None
                 if timeline_asset is None:
-                    audio_plan = build_audio_plan(storyboard)
                     timeline = build_timeline(storyboard, audio_plan)
                     timeline_asset = memory_store.save_generated_asset(
                         bible_id, "timeline_manifest", timeline.model_dump(),

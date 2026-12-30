@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 import tempfile
@@ -99,24 +100,65 @@ def render_timeline(timeline: EditTimeline, output_path: str | None = None) -> d
         video_labels = "".join(f"[v{index}]" for index in range(len(clips)))
         filters.append(f"{video_labels}concat=n={len(clips)}:v=1:a=0[vout]")
 
-        audio_labels = []
+        audio_groups = {"voice": [], "music": [], "sfx": []}
         for offset, clip in enumerate(audio_clips):
             input_index = len(videos) + offset
             delay = max(0, round(float(clip.start_seconds) * 1000))
+            gain = float(getattr(clip, "gain", 1.0))
+            if not math.isfinite(gain) or gain < 0:
+                raise RenderError("Audio clip gain must be a finite non-negative value.")
             label = f"a{offset}"
             filters.append(
                 f"[{input_index}:a]atrim=duration={max(0.1, float(clip.duration_seconds)):.3f},"
-                f"asetpts=PTS-STARTPTS,adelay={delay}|{delay}[{label}]"
+                f"asetpts=PTS-STARTPTS,volume={gain:.4f},adelay={delay}|{delay}[{label}]"
             )
-            audio_labels.append(f"[{label}]")
-        if audio_labels:
-            filters.append("".join(audio_labels) + f"amix=inputs={len(audio_labels)}:duration=longest:normalize=0[aout]")
+            category = clip.category.casefold()
+            group = "voice" if category in {"voice", "dialogue"} else category
+            audio_groups[group if group in audio_groups else "sfx"].append(label)
+
+        def mix_group(labels: list[str], name: str) -> str | None:
+            if not labels:
+                return None
+            if len(labels) == 1:
+                return labels[0]
+            output = f"{name}bus"
+            filters.append(
+                "".join(f"[{label}]" for label in labels)
+                + f"amix=inputs={len(labels)}:duration=longest:normalize=0[{output}]"
+            )
+            return output
+
+        voice_bus = mix_group(audio_groups["voice"], "voice")
+        music_bus = mix_group(audio_groups["music"], "music")
+        sfx_bus = mix_group(audio_groups["sfx"], "sfx")
+        final_labels = []
+        if voice_bus and music_bus:
+            filters.append(f"[{voice_bus}]asplit=2[voiceout][voicesc]")
+            filters.append(
+                f"[{music_bus}][voicesc]sidechaincompress=threshold=0.025:ratio=8:"
+                "attack=20:release=300[duckedmusic]"
+            )
+            final_labels.extend(["voiceout", "duckedmusic"])
+        else:
+            if voice_bus:
+                final_labels.append(voice_bus)
+            if music_bus:
+                final_labels.append(music_bus)
+        if sfx_bus:
+            final_labels.append(sfx_bus)
+        if len(final_labels) == 1:
+            filters.append(f"[{final_labels[0]}]anull[aout]")
+        elif len(final_labels) > 1:
+            filters.append(
+                "".join(f"[{label}]" for label in final_labels)
+                + f"amix=inputs={len(final_labels)}:duration=longest:normalize=0[aout]"
+            )
         if has_subtitles:
             filters.append("[vout]subtitles=subtitles.srt[vsub]")
 
         args.extend(["-filter_complex", ";".join(filters)])
         args.extend(["-map", "[vsub]" if has_subtitles else "[vout]"])
-        if audio_labels:
+        if final_labels:
             args.extend(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"])
         else:
             args.append("-an")

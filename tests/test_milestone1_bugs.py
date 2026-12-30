@@ -1,4 +1,6 @@
+from io import BytesIO
 from types import SimpleNamespace
+import wave
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,6 +16,16 @@ from anime_ai.ai.storyboard.engine import StoryboardPlan, StoryboardShot, build_
 from anime_ai.api.v1 import media as media_api
 from anime_ai.main import app
 from anime_ai.workers import tasks
+
+
+def _wav_bytes(duration=0.75, rate=24000):
+    output = BytesIO()
+    with wave.open(output, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(rate)
+        audio.writeframes(b"\x00\x00" * int(duration * rate))
+    return output.getvalue()
 
 
 def shot(**overrides):
@@ -78,8 +90,9 @@ def test_dialogue_speakers_are_used_by_subtitles_audio_plan_lipsync_and_voice(mo
 
     timeline = build_timeline(storyboard)
     assert [cue.speaker for cue in timeline.subtitle_cues] == ["Ryu", "Ayan"]
-    audio = build_audio_plan(storyboard)
+    audio = build_audio_plan(storyboard, voices={"Ryu": "voice-ryu", "Ayan": "voice-ayan"})
     assert [cue.character for cue in audio.cues if cue.category == "voice"] == ["Ryu", "Ayan"]
+    assert [cue.voice for cue in audio.cues if cue.category == "voice"] == ["voice-ryu", "voice-ayan"]
     lip_sync = build_lip_sync_plan(storyboard.story_title, storyboard.shots)
     assert [(track.character, track.dialogue) for track in lip_sync.tracks] == [
         ("Ryu", "I found it."), ("Ayan", "Keep it safe.")
@@ -87,6 +100,7 @@ def test_dialogue_speakers_are_used_by_subtitles_audio_plan_lipsync_and_voice(mo
 
     voices = []
     metadata = []
+    batches = []
     bible = SimpleNamespace(characters=[
         SimpleNamespace(name="Ayan", voice_profile="voice-ayan"),
         SimpleNamespace(name="Ryu", voice_profile="voice-ryu"),
@@ -94,17 +108,22 @@ def test_dialogue_speakers_are_used_by_subtitles_audio_plan_lipsync_and_voice(mo
     monkeypatch.setattr(tasks, "_load_bible", lambda _bible_id: bible)
     monkeypatch.setattr(tasks, "synthesize_dialogue", lambda _shot, voice: (
         voices.append(voice) or SimpleNamespace(
-            data=b"fake-audio", mime_type="audio/wav", provider="fake", model="fake-model"
+            data=_wav_bytes(), mime_type="audio/wav", provider="fake", model="fake-model"
         ), "fake prompt"
     ))
     monkeypatch.setattr(tasks, "save_media_asset", lambda _bible, _kind, _data, _mime, info: (
         metadata.append(info) or {"asset_id": f"audio-{len(metadata)}"}
     ))
     monkeypatch.setattr(tasks, "record_generation", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(tasks.memory_store, "save_generated_asset", lambda *_args, **_kwargs: {"asset_id": "batch"})
+    monkeypatch.setattr(tasks.memory_store, "save_generated_asset", lambda _bible, _kind, content: (
+        batches.append(content) or {"asset_id": "batch"}
+    ))
     tasks._generate_audio("bible", storyboard)
     assert voices == ["voice-ryu", "voice-ayan"]
     assert [item["character"] for item in metadata] == ["Ryu", "Ayan"]
+    assert [item["duration_seconds"] for item in metadata] == [0.75, 0.75]
+    assert [item["line_index"] for item in metadata] == [0, 1]
+    assert [item["duration_seconds"] for item in batches[0]["dialogue_durations"]] == [0.75, 0.75]
 
 
 def test_critic_allows_scenery_without_character_or_location():

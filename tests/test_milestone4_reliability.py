@@ -228,13 +228,18 @@ def test_audio_stage_reuses_dialogue_music_and_sfx_assets(monkeypatch):
 def test_full_pipeline_resumes_from_saved_storyboard_without_replanning(monkeypatch):
     storyboard = StoryboardPlan(story_title="Resume Story", shots=[StoryboardShot(
         shot_id="E01-S01-SH01", episode_number=1, scene_number=1,
-        action="A quiet establishing view.", duration_seconds=5,
+        characters=["Mira"], action="Mira delivers a warning.", duration_seconds=5,
+        dialogue=["Keep walking."], dialogue_speakers=["Mira"],
     )])
     storyboard_asset = {"asset_id": "storyboard-existing", "asset_type": "storyboard_plan", "content": storyboard.model_dump()}
     world_asset = {"asset_id": "world-existing", "asset_type": "world_bible", "content": {"title": "Resume Story", "setting": ""}}
     saved = []
 
-    monkeypatch.setattr(tasks.memory_store, "get_story_bible", lambda _id: {"project_id": "project-1"})
+    monkeypatch.setattr(tasks.memory_store, "get_story_bible", lambda _id: {
+        "project_id": "project-1", "story_bible": {
+            "title": "Resume Story", "characters": [{"name": "Mira", "voice_profile": "Charon"}],
+        },
+    })
     monkeypatch.setattr(tasks.memory_store, "list_generated_assets", lambda _project, **kwargs: (
         [{"asset_id": "storyboard-existing"}] if kwargs.get("asset_type") == "storyboard_plan"
         else [{"asset_id": "world-existing"}] if kwargs.get("asset_type") == "world_bible"
@@ -248,7 +253,12 @@ def test_full_pipeline_resumes_from_saved_storyboard_without_replanning(monkeypa
     monkeypatch.setattr(tasks, "_generate_character_references", lambda *_args, **_kwargs: {"asset_id": "refs"})
     monkeypatch.setattr(tasks, "_generate_images", lambda *_args, **_kwargs: {"asset_id": "images"})
     monkeypatch.setattr(tasks, "_generate_videos", lambda *_args, **_kwargs: {"asset_id": "videos"})
-    monkeypatch.setattr(tasks, "_generate_audio", lambda *_args, **_kwargs: {"asset_id": "audio"})
+    monkeypatch.setattr(tasks, "_generate_audio", lambda *_args, **_kwargs: {
+        "asset_id": "audio", "content": {"dialogue_durations": [{
+            "shot_id": "E01-S01-SH01", "line_index": 0, "character": "Mira",
+            "dialogue": "Keep walking.", "duration_seconds": 1.37,
+        }]},
+    })
     monkeypatch.setattr(tasks, "_render_asset", lambda *_args, **_kwargs: {"asset_id": "render"})
     monkeypatch.setattr(tasks.job_store, "update_job", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(tasks.job_store, "update_progress", lambda *_args, **_kwargs: None)
@@ -263,6 +273,14 @@ def test_full_pipeline_resumes_from_saved_storyboard_without_replanning(monkeypa
     production = next(content for kind, content in saved if kind == "production_run")
     assert production["storyboard_asset_id"] == "storyboard-existing"
     assert production["render_asset_id"] == "render"
+    lip_sync = next(content for kind, content in saved if kind == "lip_sync_plan")
+    assert lip_sync["tracks"][0]["duration_source"] == "measured_audio"
+    assert lip_sync["tracks"][0]["estimated_duration_seconds"] == pytest.approx(1.37)
+    timeline = next(content for kind, content in saved if kind == "timeline_manifest")
+    voice = next(cue for cue in timeline["audio_plan"]["cues"] if cue["category"] == "voice")
+    assert voice["voice"] == "Charon"
+    assert voice["duration_seconds"] == pytest.approx(1.37)
+    assert timeline["subtitle_cues"][0]["end_seconds"] == pytest.approx(1.37)
 
 
 def test_failed_image_task_marks_current_shot_failed(monkeypatch):

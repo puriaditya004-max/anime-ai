@@ -58,7 +58,10 @@ def create_director_package(
             type(exc).__name__,
         )
         storyboard = build_storyboard(episodes)
-    audio = build_audio_plan(storyboard)
+    audio = build_audio_plan(
+        storyboard,
+        voices={character.name: character.voice_profile or "Kore" for character in bible.characters},
+    )
     return DirectorPackage(
         story_title=bible.title,
         episode_plan=episodes,

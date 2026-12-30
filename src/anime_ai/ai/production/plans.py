@@ -105,9 +105,9 @@ def build_motion_plan(storyboard: StoryboardPlan) -> MotionPlan:
     )
 
 
-def build_audio_plan(storyboard: StoryboardPlan) -> AudioPlan:
+def build_audio_plan(storyboard: StoryboardPlan, **kwargs) -> AudioPlan:
     from anime_ai.ai.audio.planner import build_audio_plan as build
-    return build(storyboard)
+    return build(storyboard, **kwargs)
 
 
 def build_timeline(
@@ -116,6 +116,11 @@ def build_timeline(
     default_duration: float = 5.0,
 ) -> EditTimeline:
     clips, subtitles, audio_clips = [], [], []
+    voice_cues = {
+        (cue.shot_id, cue.line_index): cue
+        for cue in (audio_plan.cues if audio_plan else [])
+        if cue.category == "voice" and cue.line_index is not None
+    }
     cursor = 0.0
     for shot in storyboard.shots:
         duration = max(0.1, float(shot.duration_seconds or default_duration))
@@ -123,9 +128,11 @@ def build_timeline(
         if shot.dialogue:
             per_line = duration / len(shot.dialogue)
             for index, line in enumerate(shot.dialogue):
-                start = cursor + index * per_line
+                cue = voice_cues.get((shot.shot_id, index))
+                start = cue.start_seconds if cue else cursor + index * per_line
+                end = start + cue.duration_seconds if cue else min(cursor + duration, start + per_line)
                 subtitles.append(SubtitleCue(
-                    start_seconds=start, end_seconds=min(cursor + duration, start + per_line),
+                    start_seconds=start, end_seconds=max(start + 0.05, end),
                     text=line, speaker=dialogue_speaker(shot, index),
                 ))
         cursor += duration
@@ -135,6 +142,7 @@ def build_timeline(
                 shot_id=cue.shot_id, start_seconds=cue.start_seconds,
                 duration_seconds=max(0.1, cue.duration_seconds), media_path="",
                 category=cue.category,
+                gain={"voice": 1.0, "music": 0.22, "sfx": 0.7}.get(cue.category, 1.0),
             )
             for cue in audio_plan.cues
         ]

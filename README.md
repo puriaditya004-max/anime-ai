@@ -9,12 +9,13 @@ The repository implements the main production path:
 - Text, document, PDF, and manga/manhwa page ingestion, including OCR and image understanding.
 - Structured Story Bible extraction, story graph, character/world memory, episode and scene planning.
 - Director package, storyboard shots, image prompts, motion prompts, and audio plans.
-- Optional Gemini-backed character references, shot images, video clips, dialogue speech, and music.
-- Media critic feedback, lip-sync viseme timing cues, asset metadata and generation records, project/user ownership, and signed media URLs.
+- Optional Gemini-backed character references, shot images, video clips, dialogue speech, and original scene-matched music.
+- Fixed per-character voice profiles, measured dialogue duration, subtitle/viseme timing, original procedural sound effects, and dialogue ducking in the FFmpeg mix.
+- Media critic feedback, asset metadata and generation records, project/user ownership, and signed media URLs.
 - Celery job queues, an FFmpeg timeline renderer, subtitles, audio mixing, clip fades, and basic color grades.
 - Dataset intake, model registry/evaluation records, migration reference schema, Docker deployment, and monitoring events.
 
-This is an extensible application baseline, not a turnkey studio render service. AI generation needs a working provider key and model access. Rendering needs generated media and FFmpeg. Lip-sync currently produces timing/viseme cues; it does not animate a character's mouth. SQLite and local filesystem storage are used by the current repository layer. PostgreSQL/cloud object storage and multi-node production adapters remain deployment work.
+This is an extensible application baseline, not a turnkey studio render service. AI generation needs a working provider key and model access. Rendering needs generated media plus FFmpeg and FFprobe. Lip-sync uses measured speech duration to produce timing/viseme cues; real mouth animation needs a backend choice and is not wired yet. SFX use original procedural recipes for registered common cues. SQLite and local filesystem storage are used by the current repository layer. PostgreSQL/cloud object storage and multi-node production adapters remain deployment work.
 
 ## Run locally on Windows
 
